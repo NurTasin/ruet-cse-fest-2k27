@@ -85,6 +85,46 @@ export function BankOverview({
 
   return (
     <div className="space-y-5">
+      {(reviewFreezes.length > 0 || unsureCases.length > 0 || linkedCases.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/75 px-4 py-2.5 text-[12px] text-amber-950">
+          <AppIcon name="danger" className="h-4 w-4 shrink-0 text-amber-600" />
+          <span className="font-semibold">Attention</span>
+          {reviewFreezes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('FREEZES')}
+              className="rounded-full bg-white px-2.5 py-0.5 font-semibold text-amber-900 shadow-xs hover:bg-amber-100"
+            >
+              {reviewFreezes.length} freeze{reviewFreezes.length === 1 ? '' : 's'} pending/review
+            </button>
+          )}
+          {unsureCases.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onSearchChange('UNSURE');
+                onNavigateTab('CASES');
+              }}
+              className="rounded-full bg-white px-2.5 py-0.5 font-semibold text-orange-800 shadow-xs hover:bg-orange-50"
+            >
+              {unsureCases.length} unsure case{unsureCases.length === 1 ? '' : 's'}
+            </button>
+          )}
+          {linkedCases.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onSearchChange('LINKED');
+                onNavigateTab('CASES');
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 font-semibold text-blue-800 shadow-xs hover:bg-blue-50"
+            >
+              <AppIcon name="link" className="h-3 w-3" />
+              {linkedCases.length} linked
+            </button>
+          )}
+        </div>
+      )}
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="min-w-0 lg:col-span-8">
           <HatchedColumnFunnel

@@ -82,6 +82,19 @@ export function AdminCosts({ costs }: Props) {
                 pct: maxCase > 0 ? 100 : 0,
                 tone: 'orange',
               },
+              ...(typeof costs.caseless_reply_cost === 'number'
+                ? [
+                    {
+                      label: 'Caseless Q&A',
+                      displayValue: formatUsd(costs.caseless_reply_cost),
+                      pct:
+                        costs.total_llm_cost > 0
+                          ? (costs.caseless_reply_cost / costs.total_llm_cost) * 100
+                          : 0,
+                      tone: 'green' as const,
+                    },
+                  ]
+                : []),
             ]}
           />
         </div>

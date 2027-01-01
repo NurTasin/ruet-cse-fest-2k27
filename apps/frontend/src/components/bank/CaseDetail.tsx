@@ -35,21 +35,35 @@ const PHASE_DOT: Record<StepPhase, string> = {
 };
 
 function ReasoningText({ text }: { text: string }) {
-  const parts = text.split('[REDACTED_PHONE]');
-  if (parts.length === 1) return <>{text}</>;
+  const segments = text.split(/(\[REDACTED_PHONE\]|\[REDACTED_FOREIGN_BALANCE\])/g);
+  if (segments.length === 1) return <>{text}</>;
   return (
     <>
-      {parts.map((part, i) => (
-        <span key={i}>
-          {part}
-          {i < parts.length - 1 && (
-            <span className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+      {segments.map((part, i) => {
+        if (part === '[REDACTED_PHONE]') {
+          return (
+            <span
+              key={i}
+              className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200"
+            >
               <AppIcon name="lock" className="h-2.5 w-2.5" />
               PII Masked
             </span>
-          )}
-        </span>
-      ))}
+          );
+        }
+        if (part === '[REDACTED_FOREIGN_BALANCE]') {
+          return (
+            <span
+              key={i}
+              className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200"
+            >
+              <AppIcon name="shield" className="h-2.5 w-2.5" />
+              Redacted Balance
+            </span>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
     </>
   );
 }

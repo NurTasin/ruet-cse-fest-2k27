@@ -1,7 +1,12 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import type { AdminActivityResponse, AdminCaseRow } from '@/api/client';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  apiFetch,
+  type AdminActivityResponse,
+  type AdminCaseDetailResponse,
+  type AdminCaseRow,
+} from '@/api/client';
 import {
   downloadCsvFile,
   downloadJsonFile,
@@ -12,21 +17,35 @@ import {
 } from '@/lib/format';
 
 function MaskedText({ text }: { text: string }) {
-  const parts = text.split('[REDACTED_PHONE]');
-  if (parts.length === 1) return <>{text}</>;
+  const segments = text.split(/(\[REDACTED_PHONE\]|\[REDACTED_FOREIGN_BALANCE\])/g);
+  if (segments.length === 1) return <>{text}</>;
   return (
     <>
-      {parts.map((part, i) => (
-        <span key={i}>
-          {part}
-          {i < parts.length - 1 && (
-            <span className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+      {segments.map((part, i) => {
+        if (part === '[REDACTED_PHONE]') {
+          return (
+            <span
+              key={i}
+              className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200"
+            >
               <AppIcon name="lock" className="h-2.5 w-2.5" />
               PII Masked
             </span>
-          )}
-        </span>
-      ))}
+          );
+        }
+        if (part === '[REDACTED_FOREIGN_BALANCE]') {
+          return (
+            <span
+              key={i}
+              className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-800 ring-1 ring-amber-200"
+            >
+              <AppIcon name="shield" className="h-2.5 w-2.5" />
+              Redacted Balance
+            </span>
+          );
+        }
+        return <span key={i}>{part}</span>;
+      })}
     </>
   );
 }
@@ -70,6 +89,9 @@ export function AdminActivity({
   const [view, setView] = useState<FeedView>(initialView);
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [selectedCase, setSelectedCase] = useState<AdminCaseRow | null>(null);
+  const [caseDetail, setCaseDetail] = useState<AdminCaseDetailResponse | null>(null);
+  const [caseDetailLoading, setCaseDetailLoading] = useState(false);
+  const searchRef = useRef<HTMLInputElement | null>(null);
 
   const [bankFilter, setBankFilter] = useState('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
@@ -85,13 +107,47 @@ export function AdminActivity({
   }, [initialView]);
 
   useEffect(() => {
-    if (!selectedCase) return;
+    if (!selectedCase) {
+      setCaseDetail(null);
+      return;
+    }
+    let cancelled = false;
+    setCaseDetailLoading(true);
+    apiFetch<AdminCaseDetailResponse>(`/api/admin/cases/${encodeURIComponent(selectedCase.id)}`, {
+      skipAuthRedirect: true,
+    })
+      .then((res) => {
+        if (!cancelled) setCaseDetail(res);
+      })
+      .catch(() => {
+        if (!cancelled) setCaseDetail(null);
+      })
+      .finally(() => {
+        if (!cancelled) setCaseDetailLoading(false);
+      });
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setSelectedCase(null);
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [selectedCase]);
+
+  useEffect(() => {
+    const onSlash = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onSlash);
+    return () => window.removeEventListener('keydown', onSlash);
+  }, []);
 
   const caseBanksMap = useMemo(() => {
     const map = new Map<string, string[]>();
@@ -250,16 +306,31 @@ export function AdminActivity({
     if (onlyFailures) onToggleFailures(false);
   };
 
-  const selectedCaseSteps = selectedCase
-    ? activity.steps
-        .filter((s) => s.run_id === selectedCase.run_id && s.case_id === selectedCase.case_id)
-        .sort((a, b) => a.seq - b.seq)
-    : [];
-  const selectedCaseFreezes = selectedCase
-    ? activity.freezes.filter(
-        (f) => f.run_id === selectedCase.run_id && f.case_id === selectedCase.case_id,
-      )
-    : [];
+  const selectedCaseSteps = caseDetail
+    ? caseDetail.steps.map((s, i) => ({
+        id: i + 1,
+        seq: s.seq,
+        kind: s.kind,
+        tool: s.tool,
+        result: s.result,
+        reasoning: s.reasoning,
+        uncertainty: s.uncertainty,
+        city_ts: s.city_ts,
+        real_ts: s.real_ts,
+        llm_cost: s.llm_cost,
+      }))
+    : selectedCase
+      ? activity.steps
+          .filter((s) => s.run_id === selectedCase.run_id && s.case_id === selectedCase.case_id)
+          .sort((a, b) => a.seq - b.seq)
+      : [];
+  const selectedCaseFreezes = caseDetail
+    ? caseDetail.freezes
+    : selectedCase
+      ? activity.freezes.filter(
+          (f) => f.run_id === selectedCase.run_id && f.case_id === selectedCase.case_id,
+        )
+      : [];
 
   const handleExportCsv = () => {
     if (view === 'FREEZES') {
@@ -323,10 +394,11 @@ export function AdminActivity({
               className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500"
             />
             <input
+              ref={searchRef}
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search ID, account, reason..."
+              placeholder="Search ID, account... (/)"
               spellCheck={false}
               aria-label="Search activity"
               className="w-56 rounded-full border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-4 text-[12px] text-slate-900 placeholder:text-slate-500 focus:border-slate-900 focus:bg-white focus:outline-none"
@@ -802,9 +874,12 @@ export function AdminActivity({
                   onClick={() =>
                     downloadJsonFile(`case-${selectedCase.run_id}-${selectedCase.case_id}.json`, {
                       exported_at: new Date().toISOString(),
-                      case: selectedCase,
+                      case: caseDetail?.case ?? selectedCase,
                       freezes: selectedCaseFreezes,
                       steps: selectedCaseSteps,
+                      evidence: caseDetail?.evidence ?? [],
+                      corrections: caseDetail?.corrections ?? [],
+                      messages: caseDetail?.messages ?? [],
                     })
                   }
                   className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
@@ -861,7 +936,7 @@ export function AdminActivity({
 
               <div>
                 <h4 className="mb-2 text-[12px] font-bold uppercase tracking-wide text-slate-600">
-                  Steps ({selectedCaseSteps.length})
+                  Steps ({selectedCaseSteps.length}){caseDetailLoading ? ' · Loading full trace...' : ''}
                 </h4>
                 {selectedCaseSteps.length === 0 ? (
                   <p className="text-[12px] text-slate-500">None in current activity window</p>
@@ -885,6 +960,63 @@ export function AdminActivity({
                   </div>
                 )}
               </div>
+
+              {caseDetail && caseDetail.evidence.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-[12px] font-bold uppercase tracking-wide text-slate-600">
+                    Evidence ({caseDetail.evidence.length})
+                  </h4>
+                  <div className="space-y-1.5">
+                    {caseDetail.evidence.map((ev) => (
+                      <div key={ev.evidence_id} className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono font-semibold text-slate-950">{ev.evidence_id}</span>
+                          <span className="rounded-full bg-white px-2 py-0.5 text-[10px] font-semibold text-slate-600">{ev.kind}</span>
+                        </div>
+                        {ev.summary && <p className="mt-1 text-slate-700"><MaskedText text={ev.summary} /></p>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {caseDetail && caseDetail.corrections.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-[12px] font-bold uppercase tracking-wide text-slate-600">
+                    Corrections ({caseDetail.corrections.length})
+                  </h4>
+                  <div className="space-y-1.5">
+                    {caseDetail.corrections.map((corr) => (
+                      <div key={corr.id} className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px]">
+                        <div className="flex items-center justify-between text-amber-900">
+                          <span className="font-semibold">{corr.bank_id} · {corr.officer}</span>
+                          <span className="font-mono">{corr.marked_wrong ? 'WRONG' : 'NOTE'}</span>
+                        </div>
+                        <p className="mt-1 text-slate-800"><MaskedText text={corr.why} /></p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {caseDetail && caseDetail.messages.length > 0 && (
+                <div>
+                  <h4 className="mb-2 text-[12px] font-bold uppercase tracking-wide text-slate-600">
+                    Messages ({caseDetail.messages.length})
+                  </h4>
+                  <div className="space-y-1.5">
+                    {caseDetail.messages.map((m) => (
+                      <div key={m.message_id} className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 text-slate-600">
+                          <span className="font-mono font-semibold text-slate-900">{m.message_id} · {m.bank}</span>
+                          <span className="font-mono">{formatShortTime(m.city_ts)}</span>
+                        </div>
+                        <p className="mt-1 text-slate-800"><MaskedText text={m.text} /></p>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>

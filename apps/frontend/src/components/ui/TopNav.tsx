@@ -24,6 +24,7 @@ interface TopNavProps {
   onSearchClick?: () => void;
   autoRefresh: boolean;
   lastSyncedAt?: string | null;
+  syncDegraded?: boolean;
   onToggleAutoRefresh: () => void;
   onManualRefresh: () => void;
   refreshing: boolean;
@@ -45,6 +46,7 @@ export function TopNav({
   onSearchClick,
   autoRefresh,
   lastSyncedAt,
+  syncDegraded = false,
   onToggleAutoRefresh,
   onManualRefresh,
   refreshing,
@@ -117,16 +119,32 @@ export function TopNav({
             title={lastSyncedAt ? `Last synced ${lastSyncedAt}` : 'Auto-refresh'}
             aria-label={autoRefresh ? 'Pause auto-refresh' : 'Resume auto-refresh'}
             className={`hidden items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors sm:inline-flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/25 ${
-              autoRefresh
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900'
+              syncDegraded
+                ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                : autoRefresh
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900'
             }`}
           >
             <AppIcon
-              name="radio"
-              className={`h-3.5 w-3.5 ${autoRefresh ? 'animate-pulse text-emerald-600' : 'text-slate-500'}`}
+              name={syncDegraded ? 'danger' : 'radio'}
+              className={`h-3.5 w-3.5 ${
+                syncDegraded
+                  ? 'text-rose-600'
+                  : autoRefresh
+                    ? 'animate-pulse text-emerald-600'
+                    : 'text-slate-500'
+              }`}
             />
-            <span>{autoRefresh ? (lastSyncedAt ? `Live · ${lastSyncedAt}` : 'Live') : 'Paused'}</span>
+            <span>
+              {syncDegraded
+                ? 'Degraded'
+                : autoRefresh
+                  ? lastSyncedAt
+                    ? `Live · ${lastSyncedAt}`
+                    : 'Live'
+                  : 'Paused'}
+            </span>
           </button>
 
           <button

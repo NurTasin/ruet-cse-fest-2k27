@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BankCaseListItem } from '@/api/client';
 import { downloadCsvFile, formatDateGroup, formatShortTime, formatUsd } from '@/lib/format';
 import { AppIcon } from '../ui/AppIcon';
@@ -29,6 +29,21 @@ export function CasesView({ bankId, cases, searchQuery, onSearchChange, onOpenCa
   const [filter, setFilter] = useState<QuickFilter>('ALL');
   const [outcomeFilter, setOutcomeFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState<SortKey>('NEWEST');
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onSlash = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onSlash);
+    return () => window.removeEventListener('keydown', onSlash);
+  }, []);
 
   const q = searchQuery.trim().toLowerCase();
   const effectiveFilter: QuickFilter =
@@ -126,10 +141,11 @@ export function CasesView({ bankId, cases, searchQuery, onSearchChange, onOpenCa
               className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500"
             />
             <input
+              ref={searchRef}
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search"
+              placeholder="Search (/)"
               spellCheck={false}
               aria-label="Search cases"
               className="w-full rounded-full border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-4 text-[12px] text-slate-900 placeholder:text-slate-500 focus:border-slate-900 focus:bg-white focus:outline-none"

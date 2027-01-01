@@ -70,6 +70,7 @@ export function BankDataProvider({ children }: { children: ReactNode }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncDegraded, setSyncDegraded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -105,10 +106,13 @@ export function BankDataProvider({ children }: { children: ReactNode }) {
         (r) => r.status === 'rejected',
       );
       if (firstErr && firstErr.status === 'rejected') {
+        setSyncDegraded(true);
         setToast({
           tone: 'error',
           message: firstErr.reason instanceof Error ? firstErr.reason.message : 'Sync failed',
         });
+      } else {
+        setSyncDegraded(false);
       }
     } finally {
       setRefreshing(false);
@@ -264,6 +268,7 @@ export function BankDataProvider({ children }: { children: ReactNode }) {
           onSearchClick={() => setPaletteOpen(true)}
           autoRefresh={autoRefresh}
           lastSyncedAt={lastSyncedAt}
+          syncDegraded={syncDegraded}
           onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
           onManualRefresh={() => void loadAll()}
           refreshing={refreshing}

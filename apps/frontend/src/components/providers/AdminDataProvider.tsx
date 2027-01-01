@@ -65,6 +65,7 @@ export function AdminDataProvider({ children }: { children: ReactNode }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncDegraded, setSyncDegraded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [busyBankId, setBusyBankId] = useState<string | null>(null);
@@ -114,10 +115,13 @@ export function AdminDataProvider({ children }: { children: ReactNode }) {
 
       const firstErr = [banksRes, runsRes, actRes, costRes].find((r) => r.status === 'rejected');
       if (firstErr && firstErr.status === 'rejected') {
+        setSyncDegraded(true);
         setToast({
           tone: 'error',
           message: firstErr.reason instanceof Error ? firstErr.reason.message : 'Sync failed',
         });
+      } else {
+        setSyncDegraded(false);
       }
     } finally {
       setRefreshing(false);
@@ -275,6 +279,7 @@ export function AdminDataProvider({ children }: { children: ReactNode }) {
           onSearchClick={() => setPaletteOpen(true)}
           autoRefresh={autoRefresh}
           lastSyncedAt={lastSyncedAt}
+          syncDegraded={syncDegraded}
           onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
           onManualRefresh={() => void loadData()}
           refreshing={refreshing}
