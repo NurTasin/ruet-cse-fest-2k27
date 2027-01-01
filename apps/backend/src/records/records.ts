@@ -82,6 +82,14 @@ export interface MessageRowInput {
   cityTs?: string | null;
 }
 
+export function filterRealBanks(banks: string[]): string[] {
+  return [...new Set(banks.filter((b) => {
+    if (!b) return false;
+    const upper = b.toUpperCase();
+    return upper !== 'CASH' && upper !== 'UNKNOWN';
+  }))];
+}
+
 function mergeUnique(existingJson: string | null | undefined, incoming: string[]): string {
   const arr: string[] = existingJson ? (JSON.parse(existingJson) as string[]) : [];
   const set = new Set(arr);
@@ -257,7 +265,7 @@ export class RecordsService {
         JSON.stringify([...new Set(params.callerIds ?? [])]),
         JSON.stringify([...new Set(params.messageIds ?? [])]),
         JSON.stringify([...new Set(params.victimAccounts ?? [])]),
-        JSON.stringify([...new Set(params.banks ?? [])]),
+        JSON.stringify(filterRealBanks(params.banks ?? [])),
         params.urgency ?? 'NORMAL',
       );
     return this.getCase(params.runId, params.caseId)!;
@@ -302,9 +310,9 @@ export class RecordsService {
     if (!existing) return;
 
     const banksJson = patch.addBanks
-      ? mergeUnique(existing.banks_json, patch.addBanks)
+      ? mergeUnique(existing.banks_json, filterRealBanks(patch.addBanks))
       : existing.banks_json;
-    const banksArr = JSON.parse(banksJson) as string[];
+    const banksArr = filterRealBanks(JSON.parse(banksJson) as string[]);
     const crossBankReason =
       patch.crossBankReason ??
       existing.cross_bank_reason ??

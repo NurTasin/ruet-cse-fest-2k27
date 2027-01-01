@@ -3,6 +3,15 @@ import { createApp } from './server.js';
 async function main() {
   const app = await createApp();
 
+  if (process.env.NODE_ENV === 'production') {
+    if (!app.config.cityKey) {
+      throw new Error('CITY_KEY must be set in production (refusing to start with unauthenticated /events).');
+    }
+    if (!app.config.sessionSecret || app.config.sessionSecret === 'golden-hour-dev-secret-change-me') {
+      throw new Error('SESSION_SECRET must be changed from the default dev secret in production.');
+    }
+  }
+
   // Recover any in-flight events and catch up active runs from City /inbox?after=n
   app.worker.start();
   await app.worker.recoverOnBoot();

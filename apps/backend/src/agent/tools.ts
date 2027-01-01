@@ -169,7 +169,9 @@ export async function executeAgentTool(
         const tx = await cityClient.getTransfer(runId, ref);
         records.cacheTransfer(runId, tx);
         records.addEvidence(runId, caseId, tx.ref, 'TRACE', `${tx.from_account} -> ${tx.to_account} (${tx.amount} Tk)`);
-        const addBanks = [tx.from_bank, tx.to_bank].filter(Boolean);
+        const addBanks = [tx.from_bank, tx.to_bank].filter(
+          (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
+        );
         const addSuspects = tx.to_account && tx.to_account !== 'CASH' ? [tx.to_account] : [];
         records.updateCaseMeta(runId, caseId, { addBanks, addSuspectAccounts: addSuspects });
         records.addCaseStep({

@@ -205,10 +205,17 @@ export class CaseEngine {
       caseId = joinMatch.caseId;
       await cityClient.addCaseMessage(event.run_id, caseId, event.id);
       records.linkMessageToCase(event.run_id, event.id, caseId);
+      const existingCase = records.getCase(event.run_id, caseId);
+      const existingSuspects = new Set(
+        JSON.parse(existingCase?.suspect_accounts_json || '[]') as string[],
+      );
+      const victimAccountsToAdd = pre.likelyWrongFreezeComplaint
+        ? []
+        : event.customer.accounts.filter((a) => !existingSuspects.has(a));
       records.updateCaseMeta(event.run_id, caseId, {
         addCallerIds: [event.customer.id],
         addMessageIds: [event.id],
-        addVictimAccounts: event.customer.accounts,
+        ...(victimAccountsToAdd.length > 0 ? { addVictimAccounts: victimAccountsToAdd } : {}),
         addBanks: [event.bank],
         status: 'GATHERING',
       });
@@ -269,7 +276,9 @@ export class CaseEngine {
         event.id,
       );
       records.updateCaseMeta(event.run_id, caseId, {
-        addBanks: [transfer.from_bank, transfer.to_bank].filter(Boolean),
+        addBanks: [transfer.from_bank, transfer.to_bank].filter(
+          (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
+        ),
         addSuspectAccounts: transfer.to_account !== 'CASH' ? [transfer.to_account] : [],
       });
     }
@@ -603,7 +612,9 @@ export class CaseEngine {
         ? [event.transfer.to_account]
         : [];
     records.updateCaseMeta(event.run_id, caseId, {
-      addBanks: [event.transfer.from_bank, event.transfer.to_bank].filter(Boolean),
+      addBanks: [event.transfer.from_bank, event.transfer.to_bank].filter(
+        (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
+      ),
       addSuspectAccounts: addSuspects,
       urgency: 'CRITICAL',
     });
