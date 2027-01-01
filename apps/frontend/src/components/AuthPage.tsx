@@ -103,6 +103,9 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
             <p className="mt-2 text-[15px] font-medium text-slate-100">
               {isAdminPortal ? 'Platform Control Access' : 'Interbank Fraud Response'}
             </p>
+            <p className="mt-1 text-[12px] font-medium text-white/80">
+              by <span className="font-semibold text-white">Starora</span>
+            </p>
           </div>
 
           <div className="relative mt-10 space-y-4">
@@ -309,6 +312,10 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
               {!loading && <AppIcon name="arrowRight" className="h-4 w-4" />}
             </button>
           </form>
+
+          <p className="mt-5 text-center text-[11px] font-medium text-slate-500">
+            by <span className="font-semibold text-slate-800">Starora</span> · Golden Hour
+          </p>
         </div>
       </div>
     </div>
