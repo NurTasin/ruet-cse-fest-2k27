@@ -381,16 +381,57 @@ export class CaseEngine {
       if (result.status === 'ACCEPTED' && result.freeze_id) {
         const freezeId = String(result.freeze_id);
         const newStatus = actionType === 'RELEASE_FREEZE' ? 'RELEASED' : 'ACTIVE';
+        let resolvedAccount = acct;
+        let resolvedBank = bank;
+        let resolvedAmount = Number(payload.amount ?? 0);
+        let resolvedBasis = payload.basis ? String(payload.basis) : null;
+        let resolvedKind = result.kind
+          ? String(result.kind)
+          : actionType === 'CONFIRM_FREEZE'
+            ? 'PERMANENT'
+            : null;
+
+        // Backfill metadata for prior-shift freezes (e.g. RELEASE_FREEZE / CONFIRM_FREEZE without account_id in payload)
+        if (!resolvedAccount && (actionType === 'RELEASE_FREEZE' || actionType === 'CONFIRM_FREEZE')) {
+          const existingRow = records
+            .getCaseFreezes(event.run_id, caseId)
+            .find((f) => f.freeze_id === freezeId);
+          if (existingRow && existingRow.account_id && existingRow.account_id !== freezeId) {
+            resolvedAccount = String(existingRow.account_id);
+            resolvedBank = String(existingRow.bank || inferBankFromAccount(resolvedAccount));
+            resolvedAmount = resolvedAmount || Number(existingRow.amount ?? 0);
+            resolvedBasis = resolvedBasis ?? (existingRow.basis ? String(existingRow.basis) : null);
+            resolvedKind = resolvedKind ?? (existingRow.kind ? String(existingRow.kind) : null);
+          } else {
+            try {
+              const freezeInfo = await this.deps.cityClient.getFreeze(event.run_id, freezeId);
+              if (freezeInfo.account_id) {
+                resolvedAccount = freezeInfo.account_id;
+                resolvedBank = freezeInfo.bank ?? inferBankFromAccount(freezeInfo.account_id);
+              }
+              if (!resolvedAmount && freezeInfo.amount) resolvedAmount = freezeInfo.amount;
+              if (!resolvedBasis && freezeInfo.basis) resolvedBasis = freezeInfo.basis;
+              if (!resolvedKind && freezeInfo.kind) resolvedKind = freezeInfo.kind;
+            } catch {
+              // Best-effort backfill; proceed even if City lookup fails
+            }
+          }
+        }
+
+        if (resolvedBank && resolvedBank !== 'UNKNOWN') {
+          records.updateCaseMeta(event.run_id, caseId, { addBanks: [resolvedBank] });
+        }
+
         records.upsertFreeze({
           runId: event.run_id,
           caseId,
           freezeId,
-          bank,
-          accountId: acct || freezeId,
-          amount: Number(payload.amount ?? 0),
-          basis: payload.basis ? String(payload.basis) : null,
+          bank: resolvedBank,
+          accountId: resolvedAccount || freezeId,
+          amount: resolvedAmount,
+          basis: resolvedBasis,
           evidence: Array.isArray(payload.evidence) ? payload.evidence.map(String) : [],
-          kind: result.kind ? String(result.kind) : actionType === 'CONFIRM_FREEZE' ? 'PERMANENT' : null,
+          kind: resolvedKind,
           status: newStatus,
           renewed: Boolean(result.renewed),
         });

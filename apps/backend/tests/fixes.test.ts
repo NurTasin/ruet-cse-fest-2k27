@@ -603,4 +603,67 @@ describe('Run 5 regression fixes', () => {
     });
     expect(llmCalls).toBe(callsBeforeClose);
   });
+
+  it('backfills prior-shift freeze metadata from GET /freezes/{id} when RELEASE_FREEZE succeeds', async () => {
+    mockServer = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'GET' && (req.url ?? '').endsWith('/v1/runs/R-9/freezes/FZ-7008')) {
+        res.end(
+          JSON.stringify({
+            freeze_id: 'FZ-7008',
+            account_id: 'NB-2093',
+            bank: 'NEON',
+            amount: 8000,
+            kind: 'PERMANENT',
+            status: 'RELEASED',
+            basis: 'NB-M03',
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise<void>((r) => mockServer!.listen(0, '127.0.0.1', () => r()));
+    const { port } = mockServer.address() as { port: number };
+
+    app = await createApp({
+      dbPath: ':memory:',
+      cityUrl: `http://127.0.0.1:${port}`,
+      cityKey: 'k',
+      llmApiKey: '',
+    });
+    app.records.createCase({
+      runId: 'R-9',
+      caseId: 'K-1',
+      openedAt: '2027-01-01T23:10:00+06:00',
+      banks: ['NEON'],
+    });
+    app.records.recordAction({
+      runId: 'R-9',
+      caseId: 'K-1',
+      actionId: 'A-2',
+      type: 'RELEASE_FREEZE',
+      payload: { type: 'RELEASE_FREEZE', freeze_id: 'FZ-7008', reason: 'tuition income', evidence: ['ST-1'] },
+      status: 'PENDING',
+    });
+
+    await app.caseEngine.handleEvent({
+      run_id: 'R-9',
+      n: 10,
+      kind: 'ACTION_RESULT',
+      at: '2027-01-01T23:25:00+06:00',
+      action_id: 'A-2',
+      result: { status: 'ACCEPTED', freeze_id: 'FZ-7008' },
+    });
+
+    const rows = app.records.getCaseFreezes('R-9', 'K-1');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].bank).toBe('NEON');
+    expect(rows[0].account_id).toBe('NB-2093');
+    expect(rows[0].amount).toBe(8000);
+    expect(rows[0].basis).toBe('NB-M03');
+    expect(rows[0].kind).toBe('PERMANENT');
+    expect(rows[0].status).toBe('RELEASED');
+  });
 });
