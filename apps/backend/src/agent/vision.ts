@@ -65,7 +65,11 @@ export async function extractPdfClaims(
       );
       costUsd += res.costUsd;
       if (res.content) {
-        const parsed = JSON.parse(res.content) as Record<string, string | null>;
+        const cleaned = res.content
+          .trim()
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/, '');
+        const parsed = JSON.parse(cleaned) as Record<string, string | null>;
         if (parsed.text) extractedText = parsed.text;
         return {
           text: extractedText,

@@ -109,7 +109,10 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<App
     worker,
   });
 
-  registerAuthRoutes(fastify, db);
+  registerAuthRoutes(fastify, db, {
+    sameSite: config.cookieSameSite,
+    secure: config.cookieSecure,
+  });
   registerAdminRoutes(fastify, db);
   registerBankRoutes(fastify, db);
 

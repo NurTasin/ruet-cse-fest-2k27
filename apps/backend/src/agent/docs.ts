@@ -187,10 +187,8 @@ export class DocumentService {
     const now = event.at || new Date().toISOString();
 
     if (event.withdrawn) {
-      // Copy base row into run-scoped withdrawn record without mutating base library
-      const base = this.db
-        .prepare(`SELECT * FROM documents WHERE doc_id = ? AND run_id = ''`)
-        .get(event.withdrawn) as IndexedDocumentRow | undefined;
+      // Copy existing row (run-scoped override if present, else base) into withdrawn record without mutating base library
+      const base = this.getDocById(runId, event.withdrawn);
 
       if (base) {
         this.db

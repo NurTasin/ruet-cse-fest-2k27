@@ -27,16 +27,16 @@ export interface FraudDecision {
 }
 
 const QUESTION_PATTERNS =
-  /\b(hours?|open|close|branch|fee|charge|timing|schedule|office|khola|bondho|somoy|কয়টা|খোলা|বন্ধ|সময়|চার্জ)\b/i;
+  /\b(?:hours?|open|close|branch|fee|charge|timing|schedule|office|khola|bondho|somoy)\b|(?:কয়টা|খোলা|বন্ধ|সময়|চার্জ)/i;
 
 const DISPUTE_PATTERNS =
-  /\b(late delivery|wrong item|refund|order|daraz|product|quality|damaged|seller|merchant|quarrel|bhalo hoy nai|ferot|পণ্য|ডেলিভারি|দোকান|অর্ডার)\b/i;
+  /\b(?:late delivery|wrong item|refund|order|daraz|product|quality|damaged|seller|merchant|quarrel|bhalo hoy nai|ferot)\b|(?:পণ্য|ডেলিভারি|দোকান|অর্ডার)/i;
 
 const WRONG_FREEZE_PATTERNS =
-  /\b(wrong(?:ly)?\s*froz|account\s*froz|unfreeze|release\s*freeze|hospital|supplier|salary|innocent|ভুল\s*ফ্রিজ|ফ্রিজ\s*হয়ে\s*গেছে|খুলে\s*দিন|আনফ্রিজ|amar\s*taka\s*freeze|block\s*kora)\b/i;
+  /\b(?:wrong(?:ly)?\s*froz\w*|account\s*froz\w*|unfreeze|release\s*freeze|hospital|supplier|salary|innocent|amar\s*taka\s*freeze|block\s*kora)\b|(?:ভুল\s*ফ্রিজ|ফ্রিজ\s*হয়ে\s*গেছে|খুলে\s*দিন|আনফ্রিজ)/i;
 
 const FRAUD_PATTERNS =
-  /\b(stolen|scam|hack|otp|code|phish|fraud|theft|unauthorized|chole\s*gese|churi|taka\s*gese|kichu\s*kori\s*nai|dhore\s*na|চুরি|কেটে\s*নিয়েছে|কোড|প্রতারণা|পাঠাইনি|চলে\s*গেছে)\b/i;
+  /\b(?:stolen|scam|hack\w*|otp|code|phish\w*|fraud|theft|unauthorized|chole\s*gese|churi|taka\s*gese|kichu\s*kori\s*nai|dhore\s*na)\b|(?:চুরি|কেটে\s*নিয়েছে|কোড|প্রতারণা|পাঠাইনি|চলে\s*গেছে)/i;
 
 export function runDeterministicPreChecks(params: {
   event: MessageEvent;

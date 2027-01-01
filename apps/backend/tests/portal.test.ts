@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { createApp, type AppInstance } from '../src/server.js';
 import { maskPhoneNumbers } from '../src/records/privacy.js';
+import { runDeterministicPreChecks } from '../src/cases/decide.js';
 
 function extractCookie(setCookie: string | string[] | undefined): string {
   if (!setCookie) return '';
@@ -178,9 +179,108 @@ describe('Portal auth, bank scoping, notices, corrections, and privacy', () => {
     expect([401, 403]).toContain(afterSuspend.statusCode);
   });
 
-  it('masks various Bangladeshi phone formats', () => {
+  it('masks various Bangladeshi phone formats without altering IDs or dates', () => {
     expect(maskPhoneNumbers('Call 01XXX-220871 or +8801711223344 or 01819-654321')).toBe(
       'Call [REDACTED_PHONE] or [REDACTED_PHONE] or [REDACTED_PHONE]',
     );
+    expect(maskPhoneNumbers('Alt +880 1712 345678 and 01712 345678 TX-7347796 BC-1029 2027-01-01')).toBe(
+      'Alt [REDACTED_PHONE] and [REDACTED_PHONE] TX-7347796 BC-1029 2027-01-01',
+    );
+  });
+
+  it('masks phone numbers in notice and correction API responses', async () => {
+    app = await createApp({
+      dbPath: ':memory:',
+      cityKey: 'k',
+      adminEmail: 'admin@test.local',
+      adminPassword: 'password123',
+      seedDemoBanks: false,
+      llmApiKey: '',
+    });
+    app.records.createCase({
+      runId: 'R-1',
+      caseId: 'K-MASK',
+      openedAt: '2027-01-01T23:00:00+06:00',
+      banks: ['BCB'],
+      victimAccounts: ['BC-1001'],
+    });
+    await app.fastify.inject({
+      method: 'POST',
+      url: '/api/auth/banks/register',
+      payload: { email: 'm@bcb.local', password: 'password123', bank_id: 'BCB' },
+    });
+    const adminLogin = await app.fastify.inject({
+      method: 'POST',
+      url: '/api/auth/admin/login',
+      payload: { email: 'admin@test.local', password: 'password123' },
+    });
+    await app.fastify.inject({
+      method: 'POST',
+      url: '/api/admin/banks/BCB/approve',
+      headers: { cookie: extractCookie(adminLogin.headers['set-cookie']) },
+    });
+    const bcbLogin = await app.fastify.inject({
+      method: 'POST',
+      url: '/api/auth/banks/login',
+      payload: { email: 'm@bcb.local', password: 'password123' },
+    });
+    const bcbCookie = extractCookie(bcbLogin.headers['set-cookie']);
+
+    const noticeRes = await app.fastify.inject({
+      method: 'POST',
+      url: '/api/bank/notices',
+      headers: { cookie: bcbCookie },
+      payload: { body: 'Call desk at 01712-345678 for hours.' },
+    });
+    expect(noticeRes.statusCode).toBe(201);
+    expect(noticeRes.json().body).not.toContain('01712-345678');
+    expect(noticeRes.json().body).toContain('[REDACTED_PHONE]');
+
+    const corrRes = await app.fastify.inject({
+      method: 'POST',
+      url: '/api/bank/cases/R-1:K-MASK/correction',
+      headers: { cookie: bcbCookie },
+      payload: { why: 'Victim reached via +880 1712 345678 earlier.' },
+    });
+    expect(corrRes.statusCode).toBe(201);
+    expect(corrRes.json().why).not.toContain('345678');
+    expect(corrRes.json().why).toContain('[REDACTED_PHONE]');
+  });
+
+  it('detects Bangla intent patterns without ASCII word-boundary failures', () => {
+    const baseEvent = {
+      run_id: 'R-1',
+      n: 1,
+      kind: 'MESSAGE' as const,
+      id: 'MSG-1',
+      at: '2027-01-01T23:00:00+06:00',
+      bank: 'BCB',
+      customer: { id: 'C-1', name: 'Test', accounts: ['BC-1001'] },
+      transfer_ref: null,
+      attachments: [],
+    };
+
+    const q = runDeterministicPreChecks({
+      event: { ...baseEvent, text: 'বৃহস্পতিবারে ব্যাংক কয়টা পর্যন্ত খোলা থাকে?' },
+      transfer: null,
+      targetAccount: null,
+    });
+    expect(q.likelyOrdinaryQuestion).toBe(true);
+    expect(q.likelyFraudReport).toBe(false);
+
+    const fraud = runDeterministicPreChecks({
+      event: { ...baseEvent, text: 'আমার অ্যাকাউন্ট থেকে টাকা চুরি হয়েছে, আমি কাউকে পাঠাইনি' },
+      transfer: null,
+      targetAccount: null,
+    });
+    expect(fraud.likelyFraudReport).toBe(true);
+    expect(fraud.likelyOrdinaryQuestion).toBe(false);
+
+    const dispute = runDeterministicPreChecks({
+      event: { ...baseEvent, text: 'আমার অর্ডার করা পণ্য এখনও ডেলিভারি হয়নি' },
+      transfer: null,
+      targetAccount: null,
+    });
+    expect(dispute.likelyCommercialDispute).toBe(true);
   });
 });
