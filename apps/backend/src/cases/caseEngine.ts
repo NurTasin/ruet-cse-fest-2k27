@@ -14,7 +14,7 @@ import type { AppConfig } from '../config.js';
 import type { RecordsService } from '../records/records.js';
 import type { IncomingEvent } from '../intake/types.js';
 import type { DocumentService } from '../agent/docs.js';
-import type { ChatMessage, LlmClient } from '../agent/llm.js';
+import { formatFetchError, isTransientLlmError, type ChatMessage, type LlmClient } from '../agent/llm.js';
 import {
   buildCorrectionContext,
   buildNoticeContext,
@@ -194,11 +194,14 @@ export class CaseEngine {
       return;
     }
 
-    // Check if message belongs to an existing open case (deterministic join)
-    const joinMatch = findMatchingOpenCase(records, event, suspectFromTx);
+    // Idempotency on worker retry: if this message already opened/joined a case, reuse it
+    const existingMsg = records.getMessage(event.run_id, event.id);
+    const joinMatch = existingMsg?.caseId ? null : findMatchingOpenCase(records, event, suspectFromTx);
     let caseId: string;
 
-    if (joinMatch) {
+    if (existingMsg?.caseId) {
+      caseId = existingMsg.caseId;
+    } else if (joinMatch) {
       caseId = joinMatch.caseId;
       await cityClient.addCaseMessage(event.run_id, caseId, event.id);
       records.linkMessageToCase(event.run_id, event.id, caseId);
@@ -802,14 +805,19 @@ export class CaseEngine {
           temperature: 0.1,
         });
       } catch (err) {
+        const formatted = formatFetchError(err);
         records.addCaseStep({
           runId,
           caseId,
           cityTs,
           kind: 'LLM_ERROR',
           result: 'ERROR',
-          uncertainty: `LLM call failed: ${err instanceof Error ? err.message : String(err)}`,
+          uncertainty: `LLM call failed: ${formatted}`,
         });
+        if (isTransientLlmError(err)) {
+          // Rethrow so EventWorker retries with backoff instead of abandoning the case to fallback
+          throw err instanceof Error ? err : new Error(formatted);
+        }
         await this.runDeterministicFallback(runId, caseId, bank, cityTs, userPrompt);
         return;
       }

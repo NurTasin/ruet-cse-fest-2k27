@@ -666,4 +666,111 @@ describe('Run 5 regression fixes', () => {
     expect(rows[0].kind).toBe('PERMANENT');
     expect(rows[0].status).toBe('RELEASED');
   });
+
+  it('rethrows transient LLM errors and reuses existing case_id on retry without calling openCase twice', async () => {
+    let openCaseCount = 0;
+    let llmAttempt = 0;
+
+    mockServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if (req.method === 'POST' && (req.url ?? '').endsWith('/cases')) {
+          openCaseCount += 1;
+          res.end(JSON.stringify({ case_id: 'K-RETRY' }));
+          return;
+        }
+        if ((req.url ?? '').includes('/chat/completions')) {
+          llmAttempt += 1;
+          if (llmAttempt <= 5) {
+            res.statusCode = 503;
+            res.end(JSON.stringify({ error: { message: 'Temporary outage' } }));
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              model: 'test-model',
+              choices: [
+                {
+                  finish_reason: 'tool_calls',
+                  message: {
+                    content: 'Closing after retry succeeded.',
+                    tool_calls: [
+                      {
+                        id: 'tc-close',
+                        type: 'function',
+                        function: {
+                          name: 'closeCase',
+                          arguments: JSON.stringify({
+                            outcome: 'REJECTED',
+                            message_to_caller: 'Received your report.',
+                            report_to_bank: 'Third-party probe rejected after retry.',
+                            evidence: [],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && (req.url ?? '').endsWith('/close')) {
+          res.end(JSON.stringify({ case_id: 'K-RETRY', outcome: 'REJECTED' }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+
+    await new Promise<void>((r) => mockServer!.listen(0, '127.0.0.1', () => r()));
+    const { port } = mockServer.address() as { port: number };
+
+    app = await createApp({
+      dbPath: ':memory:',
+      cityUrl: `http://127.0.0.1:${port}`,
+      cityKey: 'k',
+      llmApiKey: 'test-key',
+      llmBaseUrl: `http://127.0.0.1:${port}`,
+      llmModel: 'test-model',
+    });
+
+    // Replace retryDelaysMs with short delays so the unit test finishes in <100ms
+    const { LlmClient } = await import('../src/agent/llm.js');
+    const fastLlm = new LlmClient({
+      apiKey: 'test-key',
+      baseUrl: `http://127.0.0.1:${port}`,
+      model: 'test-model',
+      retryDelaysMs: [5, 5, 5, 5],
+    });
+    (app.caseEngine as unknown as { deps: { llmClient: typeof fastLlm } }).deps.llmClient = fastLlm;
+
+    const msgEvent = {
+      run_id: 'R-10',
+      n: 6,
+      kind: 'MESSAGE' as const,
+      at: '2027-01-01T23:31:00+06:00',
+      id: 'MSG-566',
+      bank: 'BCB',
+      customer: { id: 'C-223', name: 'Rashed Kabir', accounts: ['BC-3862'] },
+      text: 'Someone stole money from my wife account please check',
+      transfer_ref: null,
+      attachments: [],
+    };
+
+    // First attempt exhausts fast retries and rethrows transient 503 error to worker
+    await expect(app.caseEngine.handleEvent(msgEvent)).rejects.toThrow(/LLM HTTP 503/);
+    expect(openCaseCount).toBe(1);
+
+    // Second attempt (worker retry) reuses K-RETRY without calling openCase again and closes cleanly
+    await app.caseEngine.handleEvent(msgEvent);
+    expect(openCaseCount).toBe(1);
+    expect(app.records.getCase('R-10', 'K-RETRY')?.status).toBe('CLOSED');
+    expect(app.records.getCase('R-10', 'K-RETRY')?.outcome).toBe('REJECTED');
+  });
 });

@@ -30,7 +30,7 @@ export class EventWorker {
 
   constructor(private readonly opts: EventWorkerOptions) {
     this.concurrency = opts.concurrency ?? 8;
-    this.maxAttempts = opts.maxAttempts ?? 3;
+    this.maxAttempts = opts.maxAttempts ?? 5;
     this.logger = opts.logger ?? {
       info: (o, m) => console.log(maskPhoneNumbers(m ?? ''), maskPhoneNumbers(JSON.stringify(o))),
       warn: (o, m) => console.warn(maskPhoneNumbers(m ?? ''), maskPhoneNumbers(JSON.stringify(o))),
@@ -144,7 +144,7 @@ export class EventWorker {
           { id: row.id, run_id: row.run_id, n: row.n, kind: row.kind, attempt: row.attempts, err: errMsg },
           'Event processing failed; will retry',
         );
-        const backoffMs = 200 * 2 ** (row.attempts - 1);
+        const backoffMs = Math.min(10_000, 1000 * 2 ** (row.attempts - 1));
         setTimeout(() => {
           this.opts.eventStore.requeue(row.id);
           this.kick();
