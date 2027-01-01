@@ -53,6 +53,11 @@ export function BankOverview({
   const crossBankCases = cases.filter((c) => c.is_cross_bank);
   const linkedCases = cases.filter((c) => c.linked_case_ids.length > 0);
   const closedCases = cases.filter((c) => c.status === 'CLOSED');
+  const outcomeCounts = new Map<string, number>();
+  for (const c of closedCases) {
+    if (c.outcome) outcomeCounts.set(c.outcome, (outcomeCounts.get(c.outcome) ?? 0) + 1);
+  }
+  const outcomeEntries = [...outcomeCounts.entries()].sort((a, b) => b[1] - a[1]);
 
   const frozenValue = activeFreezes.reduce((s, f) => s + Number(f.amount || 0), 0);
   const totalFreezeValue = Math.max(
@@ -167,6 +172,26 @@ export function BankOverview({
                 tone="blue"
               />
             </div>
+            {outcomeEntries.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-black/[0.04] pt-4">
+                {outcomeEntries.map(([outcome, count]) => (
+                  <button
+                    key={outcome}
+                    type="button"
+                    onClick={() => {
+                      onSearchChange(outcome);
+                      onNavigateTab('CASES');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-800 transition-colors hover:border-slate-900 hover:bg-white"
+                  >
+                    <span>{outcome.replace(/_/g, ' ')}</span>
+                    <span className="rounded-full bg-[#0F172A] px-1.5 py-0.5 font-mono text-[10px] text-white tabular-nums">
+                      {count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="bento-card p-6">

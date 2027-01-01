@@ -5,6 +5,8 @@ import type { BankDocument } from '@/api/client';
 import { isSafeHttpUrl } from '@/lib/format';
 import { AppIcon } from '../ui/AppIcon';
 import { BankChip } from '../ui/BrandMark';
+import { CopyButton } from '../ui/CopyButton';
+import { MarkdownView } from '../ui/MarkdownView';
 import { StatusPill } from '../ui/StatusPill';
 
 interface Props {
@@ -19,6 +21,7 @@ export function DocumentsView({ documents, runFilter }: Props) {
   const [filter, setFilter] = useState<DocStatusFilter>('ALL');
   const [topicFilter, setTopicFilter] = useState('ALL');
   const [issuerFilter, setIssuerFilter] = useState('ALL');
+  const [viewMode, setViewMode] = useState<'FORMATTED' | 'RAW'>('FORMATTED');
   const [selectedId, setSelectedId] = useState<string | null>(documents[0]?.doc_id ?? null);
 
   const topics = [...new Set(documents.map((d) => d.topic).filter((t): t is string => Boolean(t)))].sort();
@@ -41,9 +44,24 @@ export function DocumentsView({ documents, runFilter }: Props) {
 
   const activeDoc = filtered.find((d) => d.doc_id === selectedId) ?? filtered[0] ?? null;
 
+  const activeCount = documents.filter((d) => !d.withdrawn_at && !d.superseded).length;
+  const supersededCount = documents.filter((d) => d.superseded).length;
+  const withdrawnCount = documents.filter((d) => Boolean(d.withdrawn_at)).length;
+
   return (
     <div className="grid gap-5 lg:grid-cols-12">
       <section className="bento-card flex flex-col p-5 lg:col-span-5">
+        <div className="mb-3 flex flex-wrap items-center gap-1.5 text-[10px] font-semibold">
+          <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-emerald-800 tabular-nums">
+            {activeCount} active
+          </span>
+          <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-amber-800 tabular-nums">
+            {supersededCount} superseded
+          </span>
+          <span className="rounded-full bg-rose-50 px-2.5 py-0.5 text-rose-800 tabular-nums">
+            {withdrawnCount} withdrawn
+          </span>
+        </div>
         <div className="relative mb-3">
           <AppIcon
             name="search"
@@ -171,6 +189,7 @@ export function DocumentsView({ documents, runFilter }: Props) {
                   <span className="font-mono text-[13px] font-bold text-[#111111]">
                     {activeDoc.doc_id}
                   </span>
+                  <CopyButton value={activeDoc.doc_id} label="doc ID" />
                   <BankChip bankId={activeDoc.issuer} />
                   <span className="rounded-full bg-[#F3F4F6] px-2.5 py-0.5 text-[10px] font-semibold text-slate-600">
                     Read-only
@@ -224,7 +243,7 @@ export function DocumentsView({ documents, runFilter }: Props) {
               )}
             </div>
 
-            {activeDoc.evidence_required.length > 0 && (
+            <div className="flex items-center justify-between gap-2">
               <div className="flex flex-wrap gap-1.5">
                 {activeDoc.evidence_required.map((ev) => (
                   <span
@@ -235,11 +254,31 @@ export function DocumentsView({ documents, runFilter }: Props) {
                   </span>
                 ))}
               </div>
-            )}
+              <div className="inline-flex shrink-0 rounded-full bg-slate-100 p-0.5 text-[10px] font-semibold">
+                {(['FORMATTED', 'RAW'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setViewMode(m)}
+                    className={`rounded-full px-2.5 py-1 transition-colors ${
+                      viewMode === m ? 'bg-[#0F172A] text-white' : 'text-slate-600 hover:text-slate-950'
+                    }`}
+                  >
+                    {m === 'FORMATTED' ? 'Formatted' : 'Raw'}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-            <pre className="max-h-[460px] overflow-y-auto whitespace-pre-wrap rounded-2xl bg-[#F7F8FA] p-5 font-sans text-[13px] leading-relaxed text-slate-800 thin-scroll">
-              {activeDoc.body_text || 'No text'}
-            </pre>
+            <div className="max-h-[480px] overflow-y-auto rounded-2xl border border-slate-200/70 bg-[#F7F8FA] p-5 thin-scroll">
+              {viewMode === 'FORMATTED' ? (
+                <MarkdownView content={activeDoc.body_text || 'No text'} />
+              ) : (
+                <pre className="whitespace-pre-wrap font-mono text-[12px] leading-relaxed text-slate-800">
+                  {activeDoc.body_text || 'No text'}
+                </pre>
+              )}
+            </div>
           </div>
         ) : (
           <div className="flex flex-col items-center justify-center py-24 text-center text-slate-500">

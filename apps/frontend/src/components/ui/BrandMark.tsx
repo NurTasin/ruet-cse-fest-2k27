@@ -2,6 +2,7 @@
 
 import { getBankMeta } from '@/lib/format';
 import { AppIcon } from './AppIcon';
+import { BankLogo } from './BankLogo';
 
 interface BrandMarkProps {
   subtitle?: string;
@@ -41,22 +42,24 @@ interface BankAvatarProps {
 
 export function BankAvatar({ bankId, size = 'md', subBadge = false }: BankAvatarProps) {
   const meta = getBankMeta(bankId);
-  const label = meta.id.length > 4 ? meta.id.slice(0, 4) : meta.id;
   const dims =
     size === 'sm'
-      ? `h-8 w-8 ${label.length === 4 ? 'text-[8.5px]' : 'text-[10px]'}`
+      ? 'h-8 w-8 rounded-[11px]'
       : size === 'lg'
-        ? `h-12 w-12 ${label.length === 4 ? 'text-[11px]' : 'text-xs'}`
-        : `h-10 w-10 ${label.length === 4 ? 'text-[9.5px]' : 'text-[11px]'}`;
+        ? 'h-12 w-12 rounded-[16px]'
+        : 'h-10 w-10 rounded-[13px]';
+  const iconDims =
+    size === 'sm' ? 'h-[18px] w-[18px]' : size === 'lg' ? 'h-7 w-7' : 'h-[22px] w-[22px]';
 
   return (
     <div className="relative inline-flex shrink-0">
       <div
-        className={`flex ${dims} items-center justify-center rounded-full font-bold tracking-tight text-white shadow-xs`}
+        className={`flex ${dims} items-center justify-center text-white shadow-xs`}
         style={{ backgroundColor: meta.color }}
-        title={meta.name}
+        title={`${meta.name} (${meta.id})`}
+        aria-label={meta.name}
       >
-        {label}
+        <BankLogo bankId={meta.id} className={iconDims} />
       </div>
       {subBadge && (
         <span
@@ -74,18 +77,21 @@ export function BankChip({ bankId }: { bankId: string }) {
   const meta = getBankMeta(bankId);
   return (
     <span
-      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+      className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold"
       style={{
         backgroundColor: meta.softBg,
         color: meta.textColor,
         borderColor: meta.borderColor,
       }}
+      title={meta.name}
     >
       <span
-        className="h-1.5 w-1.5 rounded-full"
+        className="flex h-4 w-4 items-center justify-center rounded-[5px] text-white"
         style={{ backgroundColor: meta.color }}
         aria-hidden="true"
-      />
+      >
+        <BankLogo bankId={meta.id} className="h-3 w-3" />
+      </span>
       {meta.id}
     </span>
   );

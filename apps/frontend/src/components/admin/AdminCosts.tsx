@@ -1,5 +1,6 @@
 'use client';
 
+import { useRouter } from 'next/navigation';
 import { useState } from 'react';
 import type { AdminCostsResponse } from '@/api/client';
 import { downloadCsvFile, formatShortTime, formatUsd } from '@/lib/format';
@@ -15,6 +16,7 @@ interface Props {
 type SortKey = 'COST' | 'TIME' | 'CASE';
 
 export function AdminCosts({ costs }: Props) {
+  const router = useRouter();
   const [sortBy, setSortBy] = useState<SortKey>('COST');
   const [search, setSearch] = useState('');
   const [bankFilter, setBankFilter] = useState('ALL');
@@ -205,7 +207,11 @@ export function AdminCosts({ costs }: Props) {
             </thead>
             <tbody className="divide-y divide-slate-100">
               {sorted.map((c) => (
-                <tr key={`${c.run_id}:${c.case_id}`} className="hover:bg-slate-50">
+                <tr
+                  key={`${c.run_id}:${c.case_id}`}
+                  onClick={() => router.push(`/admin/activity?view=CASES&q=${encodeURIComponent(c.case_id)}`)}
+                  className="cursor-pointer transition-colors hover:bg-slate-50"
+                >
                   <td className="py-3 pr-4 font-mono font-semibold text-slate-950">
                     {c.run_id}/{c.case_id}
                   </td>

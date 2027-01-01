@@ -69,6 +69,7 @@ export function BankDataProvider({ children }: { children: ReactNode }) {
   const [documents, setDocuments] = useState<BankDocument[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -98,6 +99,7 @@ export function BankDataProvider({ children }: { children: ReactNode }) {
       if (freezesRes.status === 'fulfilled') setFreezes(freezesRes.value.freezes);
       if (noticesRes.status === 'fulfilled') setNotices(noticesRes.value.notices);
       if (docsRes.status === 'fulfilled') setDocuments(docsRes.value.documents);
+      setLastSyncedAt(new Date().toLocaleTimeString('en-GB', { hour12: false }));
 
       const firstErr = [runsRes, casesRes, freezesRes, noticesRes, docsRes].find(
         (r) => r.status === 'rejected',
@@ -261,6 +263,7 @@ export function BankDataProvider({ children }: { children: ReactNode }) {
           alertHref="/bank/freezes"
           onSearchClick={() => setPaletteOpen(true)}
           autoRefresh={autoRefresh}
+          lastSyncedAt={lastSyncedAt}
           onToggleAutoRefresh={() => setAutoRefresh((v) => !v)}
           onManualRefresh={() => void loadAll()}
           refreshing={refreshing}

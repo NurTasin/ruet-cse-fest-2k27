@@ -1,9 +1,10 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { MoneyMapData } from '@/api/client';
 import { downloadCsvFile, formatShortTime, formatTk, getBankMeta } from '@/lib/format';
 import { AppIcon } from './ui/AppIcon';
+import { BankLogo } from './ui/BankLogo';
 import { BankChip } from './ui/BrandMark';
 import { CopyButton } from './ui/CopyButton';
 
@@ -50,6 +51,22 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
   const [focusedNode, setFocusedNode] = useState<string | null>(null);
   const [hoveredBundle, setHoveredBundle] = useState<string | null>(null);
   const [tableSearch, setTableSearch] = useState('');
+  const svgRef = useRef<SVGSVGElement | null>(null);
+
+  const handleDownloadSvg = () => {
+    const el = svgRef.current;
+    if (!el) return;
+    const serialized = new XMLSerializer().serializeToString(el);
+    const blob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'money-map.svg';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  };
 
   const allNodes = data.nodes ?? [];
   const allEdges = data.edges ?? [];
@@ -262,6 +279,10 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
   }
 
   const totalFrozen = allNodes.reduce((sum, n) => sum + (n.frozenAmount || 0), 0);
+  const crossBankHopCount = allEdges.filter((e) => e.crossBank).length;
+  const cashExitTotal = allEdges
+    .filter((e) => e.to === 'CASH')
+    .reduce((sum, e) => sum + Number(e.amount || 0), 0);
   const activeBundleKey = hoveredBundle;
   const isNodeConnected = (id: string) => {
     if (!focusedNode) return true;
@@ -298,6 +319,16 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
           {totalFrozen > 0 && (
             <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200 tabular-nums">
               {formatTk(totalFrozen)} frozen
+            </span>
+          )}
+          {crossBankHopCount > 0 && (
+            <span className="rounded-full bg-orange-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-orange-800 ring-1 ring-orange-200 tabular-nums">
+              {crossBankHopCount} cross-bank
+            </span>
+          )}
+          {cashExitTotal > 0 && (
+            <span className="rounded-full bg-rose-50 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-rose-800 ring-1 ring-rose-200 tabular-nums">
+              {formatTk(cashExitTotal)} cashed out
             </span>
           )}
         </div>
@@ -409,6 +440,15 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
               </button>
             </>
           )}
+          {view === 'GRAPH' && (
+            <button
+              type="button"
+              onClick={handleDownloadSvg}
+              className="no-print inline-flex h-7 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+            >
+              <AppIcon name="download" className="h-3 w-3" /> SVG
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -418,7 +458,7 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
                 filteredEdges.map((e) => [e.ref, e.from, e.to, e.amount, e.crossBank, e.at]),
               )
             }
-            className="inline-flex h-7 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
+            className="no-print inline-flex h-7 items-center gap-1 rounded-full border border-slate-200 bg-white px-2.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100"
           >
             <AppIcon name="download" className="h-3 w-3" /> CSV
           </button>
@@ -428,6 +468,7 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
       {view === 'GRAPH' ? (
         <div className="max-h-[540px] overflow-auto rounded-[20px] border border-slate-200 bg-[#F8FAFC] p-3 thin-scroll">
           <svg
+            ref={svgRef}
             width={zoom === 1 ? undefined : Math.round(layout.width * zoom)}
             height={zoom === 1 ? undefined : Math.round(layout.height * zoom)}
             viewBox={`0 0 ${layout.width} ${layout.height}`}
@@ -626,25 +667,28 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
                     strokeWidth={isSelected || isFrozen ? 2.5 : 1.5}
                     filter="url(#nodeShadow)"
                   />
-                  <rect x={10} y={14} width={4} height={layout.nodeH - 28} rx={2} fill={bank.color} />
+                  <rect x={10} y={13} width={22} height={22} rx={7} fill={bank.color} />
+                  <g transform="translate(14, 17)" style={{ color: '#FFFFFF' }}>
+                    <BankLogo bankId={node.bank} size={14} className="" />
+                  </g>
 
                   <text
-                    x={22}
-                    y={25}
+                    x={38}
+                    y={26}
                     fill="#0F172A"
-                    fontSize="12"
+                    fontSize="11.5"
                     fontWeight="700"
                     style={{ fontFamily: 'var(--font-mono)' }}
                   >
                     {node.id}
                   </text>
 
-                  <rect x={layout.nodeW - 56} y={12} width={46} height={18} rx={9} fill={bank.softBg} />
-                  <text x={layout.nodeW - 33} y={24} textAnchor="middle" fill={bank.textColor} fontSize="9" fontWeight="700">
+                  <rect x={layout.nodeW - 52} y={13} width={42} height={18} rx={9} fill={bank.softBg} />
+                  <text x={layout.nodeW - 31} y={25} textAnchor="middle" fill={bank.textColor} fontSize="8.5" fontWeight="700">
                     {node.bank}
                   </text>
 
-                  <text x={22} y={43} fill="#475569" fontSize="10" fontWeight="600">
+                  <text x={38} y={42} fill="#475569" fontSize="9.5" fontWeight="600">
                     {ROLE_LABELS[node.role] ?? node.role}
                     {node.role !== 'CASH' ? (node.ownBank ? ' · Own' : ' · Ext') : ''}
                   </text>

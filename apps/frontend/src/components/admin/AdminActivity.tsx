@@ -4,11 +4,32 @@ import { useEffect, useMemo, useState } from 'react';
 import type { AdminActivityResponse, AdminCaseRow } from '@/api/client';
 import {
   downloadCsvFile,
+  downloadJsonFile,
   formatShortTime,
   formatTk,
   formatUsd,
   safeParseStringArray,
 } from '@/lib/format';
+
+function MaskedText({ text }: { text: string }) {
+  const parts = text.split('[REDACTED_PHONE]');
+  if (parts.length === 1) return <>{text}</>;
+  return (
+    <>
+      {parts.map((part, i) => (
+        <span key={i}>
+          {part}
+          {i < parts.length - 1 && (
+            <span className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-700 ring-1 ring-emerald-200">
+              <AppIcon name="lock" className="h-2.5 w-2.5" />
+              PII Masked
+            </span>
+          )}
+        </span>
+      ))}
+    </>
+  );
+}
 import { AppIcon } from '../ui/AppIcon';
 import { BankAvatar, BankChip } from '../ui/BrandMark';
 import { CopyButton } from '../ui/CopyButton';
@@ -649,19 +670,30 @@ export function AdminActivity({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 font-mono text-[11px] text-slate-600">
-                    <span>{formatShortTime(s.city_ts || s.real_ts)}</span>
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600">
+                    <span title={s.city_ts ? `City: ${s.city_ts}` : `Real: ${s.real_ts}`}>
+                      {formatShortTime(s.city_ts || s.real_ts)}
+                    </span>
+                    {s.city_ts && s.real_ts && formatShortTime(s.city_ts) !== formatShortTime(s.real_ts) && (
+                      <span className="rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 ring-1 ring-slate-200">
+                        real {formatShortTime(s.real_ts)}
+                      </span>
+                    )}
                     {s.result && <StatusPill status={s.result} />}
                     {s.llm_cost > 0 && (
                       <span className="tabular-nums text-slate-700">{formatUsd(s.llm_cost)}</span>
                     )}
                   </div>
                 </div>
-                {s.reasoning && <p className="mt-2 leading-relaxed text-slate-800">{s.reasoning}</p>}
+                {s.reasoning && (
+                  <p className="mt-2 leading-relaxed text-slate-800">
+                    <MaskedText text={s.reasoning} />
+                  </p>
+                )}
                 {s.uncertainty && (
                   <p className="mt-2 flex items-center gap-1.5 rounded-xl bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900 ring-1 ring-amber-200">
                     <AppIcon name="danger" className="h-3.5 w-3.5 shrink-0 text-amber-600" />
-                    {s.uncertainty}
+                    <MaskedText text={s.uncertainty} />
                   </p>
                 )}
               </div>
@@ -671,7 +703,28 @@ export function AdminActivity({
       )}
 
       {view === 'EVENTS' && (
-        <div className="overflow-x-auto thin-scroll">
+        <div className="space-y-3">
+          <div className="flex flex-wrap gap-2 text-[11px] font-semibold">
+            {(['done', 'ignored', 'new', 'processing'] as const).map((st) => {
+              const count = activity.events.filter((e) => e.status === st).length;
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStatusFilter(statusFilter === st ? 'ALL' : st)}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 transition-colors ${
+                    statusFilter === st
+                      ? 'border-[#0F172A] bg-[#0F172A] text-white'
+                      : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-white'
+                  }`}
+                >
+                  <span className="capitalize">{st}</span>
+                  <span className="font-mono tabular-nums">{count}</span>
+                </button>
+              );
+            })}
+          </div>
+          <div className="overflow-x-auto thin-scroll">
           <table className="w-full text-left text-[12px]">
             <thead className="border-b border-slate-200 text-[11px] font-semibold text-slate-600">
               <tr>
@@ -710,6 +763,7 @@ export function AdminActivity({
             </tbody>
           </table>
         </div>
+        </div>
       )}
 
       {selectedCase && (
@@ -742,14 +796,30 @@ export function AdminActivity({
                   </span>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setSelectedCase(null)}
-                aria-label="Close"
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200"
-              >
-                <AppIcon name="close" className="h-4 w-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    downloadJsonFile(`case-${selectedCase.run_id}-${selectedCase.case_id}.json`, {
+                      exported_at: new Date().toISOString(),
+                      case: selectedCase,
+                      freezes: selectedCaseFreezes,
+                      steps: selectedCaseSteps,
+                    })
+                  }
+                  className="inline-flex h-8 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-3 text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  <AppIcon name="download" className="h-3.5 w-3.5" /> JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCase(null)}
+                  aria-label="Close"
+                  className="flex h-8 w-8 items-center justify-center rounded-full bg-slate-100 text-slate-700 hover:bg-slate-200"
+                >
+                  <AppIcon name="close" className="h-4 w-4" />
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 space-y-5 overflow-y-auto thin-scroll">
@@ -806,7 +876,9 @@ export function AdminActivity({
                           {s.result && <StatusPill status={s.result} />}
                         </div>
                         {s.reasoning && (
-                          <p className="mt-1.5 leading-snug text-slate-800">{s.reasoning}</p>
+                          <p className="mt-1.5 leading-snug text-slate-800">
+                            <MaskedText text={s.reasoning} />
+                          </p>
                         )}
                       </div>
                     ))}

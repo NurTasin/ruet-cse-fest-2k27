@@ -14,6 +14,7 @@ import { MoneyMap } from '../MoneyMap';
 import { AppIcon } from '../ui/AppIcon';
 import { BankChip } from '../ui/BrandMark';
 import { CopyButton } from '../ui/CopyButton';
+import { MarkdownView } from '../ui/MarkdownView';
 import { StatusPill } from '../ui/StatusPill';
 
 interface Props {
@@ -22,7 +23,7 @@ interface Props {
   documents: BankDocument[];
   onBack: () => void;
   onOpenLinkedCase: (caseId: string, runId: string) => void;
-  onSaveCorrection: (caseId: string, why: string) => Promise<void>;
+  onSaveCorrection: (caseId: string, why: string, markedWrong: boolean) => Promise<void>;
 }
 
 const PHASE_DOT: Record<StepPhase, string> = {
@@ -69,10 +70,17 @@ export function CaseDetail({
   const [openDocId, setOpenDocId] = useState<string | null>(null);
   const [highlightedEv, setHighlightedEv] = useState<string | null>(null);
   const [correctionText, setCorrectionText] = useState('');
+  const [markedWrong, setMarkedWrong] = useState(true);
   const [savingCorr, setSavingCorr] = useState(false);
 
   const c = detail.case;
   const openDoc = openDocId ? documents.find((d) => d.doc_id === openDocId) ?? null : null;
+
+  const piiMaskCount = [
+    c.uncertainty_notes ?? '',
+    ...detail.steps.map((s) => `${s.reasoning ?? ''} ${s.uncertainty ?? ''}`),
+    ...detail.evidence.map((e) => e.summary ?? ''),
+  ].reduce((sum, txt) => sum + (txt.match(/\[REDACTED_PHONE\]/g)?.length ?? 0), 0);
 
   useEffect(() => {
     if (!openDocId) return;
@@ -110,7 +118,7 @@ export function CaseDetail({
     if (!correctionText.trim()) return;
     setSavingCorr(true);
     try {
-      await onSaveCorrection(c.id, correctionText.trim());
+      await onSaveCorrection(c.id, correctionText.trim(), markedWrong);
       setCorrectionText('');
     } finally {
       setSavingCorr(false);
@@ -132,7 +140,7 @@ export function CaseDetail({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="no-print flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           onClick={onBack}
@@ -141,13 +149,22 @@ export function CaseDetail({
           <AppIcon name="arrowLeft" className="h-3.5 w-3.5" /> Cases
         </button>
 
-        <button
-          type="button"
-          onClick={handleExportAdr}
-          className="inline-flex items-center gap-1.5 rounded-full bg-[#111111] px-4 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-[#262626]"
-        >
-          <AppIcon name="download" className="h-3.5 w-3.5" /> Export ADR
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-[12px] font-semibold text-slate-800 shadow-xs transition-colors hover:bg-slate-50"
+          >
+            <AppIcon name="doc" className="h-3.5 w-3.5" /> Print
+          </button>
+          <button
+            type="button"
+            onClick={handleExportAdr}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#111111] px-4 py-2 text-[12px] font-semibold text-white transition-colors hover:bg-[#262626]"
+          >
+            <AppIcon name="download" className="h-3.5 w-3.5" /> Export ADR
+          </button>
+        </div>
       </div>
 
       <section className="bento-card p-6">
@@ -161,6 +178,12 @@ export function CaseDetail({
               <StatusPill status={c.status} />
               {c.outcome && <StatusPill status={c.outcome} variant="solid" />}
               <StatusPill status={c.urgency} />
+              {piiMaskCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-800 ring-1 ring-emerald-200">
+                  <AppIcon name="lock" className="h-3 w-3" />
+                  {piiMaskCount} PII masked
+                </span>
+              )}
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-3 font-mono text-[12px] text-slate-500">
               <span>{formatShortTime(c.opened_at)}</span>
@@ -242,7 +265,7 @@ export function CaseDetail({
         {c.uncertainty_notes && (
           <div className="mt-3 flex items-center gap-2 rounded-2xl border border-orange-200 bg-orange-50/80 px-4 py-2.5 text-[12px] text-orange-900">
             <AppIcon name="danger" className="h-4 w-4 shrink-0 text-orange-600" />
-            <span>{c.uncertainty_notes}</span>
+            <span><ReasoningText text={c.uncertainty_notes} /></span>
           </div>
         )}
       </section>
@@ -400,7 +423,10 @@ export function CaseDetail({
                             <button
                               key={evId}
                               type="button"
-                              onClick={() => setHighlightedEv(evId)}
+                              onClick={() => {
+                                setHighlightedEv(evId);
+                                document.getElementById(`ev-${evId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              }}
                               className="rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 font-mono text-[10px] font-semibold text-teal-700 transition-colors hover:bg-teal-600 hover:text-white"
                             >
                               {evId}
@@ -478,6 +504,7 @@ export function CaseDetail({
                 {detail.evidence.map((ev) => (
                   <div
                     key={ev.evidence_id}
+                    id={`ev-${ev.evidence_id}`}
                     className={`rounded-2xl border p-3 text-[12px] transition-colors ${
                       highlightedEv === ev.evidence_id
                         ? 'border-teal-400 bg-teal-50/70'
@@ -504,11 +531,36 @@ export function CaseDetail({
           </section>
 
           <section className="bento-card p-5">
-            <div className="mb-3 flex items-center gap-2">
-              <AppIcon name="flag" className="h-4 w-4 text-amber-600" />
-              <h3 className="text-[15px] font-semibold text-[#111111]">Correction</h3>
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <AppIcon name="flag" className="h-4 w-4 text-amber-600" />
+                <h3 className="text-[15px] font-semibold text-[#111111]">Correction</h3>
+              </div>
+              <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700">
+                Used by AI
+              </span>
             </div>
-            <form onSubmit={handleCorrectionSubmit} className="space-y-2.5">
+            <form onSubmit={handleCorrectionSubmit} className="no-print space-y-2.5">
+              <div className="grid grid-cols-2 gap-1 rounded-full bg-slate-100 p-0.5 text-[11px] font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setMarkedWrong(true)}
+                  className={`rounded-full py-1 transition-colors ${
+                    markedWrong ? 'bg-[#0F172A] text-white' : 'text-slate-700'
+                  }`}
+                >
+                  Marked wrong
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMarkedWrong(false)}
+                  className={`rounded-full py-1 transition-colors ${
+                    !markedWrong ? 'bg-[#0F172A] text-white' : 'text-slate-700'
+                  }`}
+                >
+                  Review note
+                </button>
+              </div>
               <textarea
                 rows={3}
                 value={correctionText}
@@ -519,7 +571,7 @@ export function CaseDetail({
                     void handleCorrectionSubmit(e);
                   }
                 }}
-                placeholder="Reason marked wrong"
+                placeholder={markedWrong ? 'Why this decision was wrong' : 'Guidance for future similar cases'}
                 aria-label="Correction reason"
                 className="w-full resize-none rounded-2xl border border-slate-200 bg-[#F8F9FB] px-3.5 py-2.5 text-[12px] text-[#111111] placeholder:text-slate-400 focus:border-[#111111] focus:bg-white focus:outline-none"
               />
@@ -536,11 +588,18 @@ export function CaseDetail({
               <div className="mt-4 space-y-2 border-t border-black/[0.05] pt-3">
                 {detail.corrections.map((corr) => (
                   <div key={corr.id} className="rounded-2xl bg-amber-50/70 p-3 text-[11px]">
-                    <div className="flex items-center justify-between text-amber-800">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-amber-800">
                       <span className="font-semibold">{corr.officer}</span>
-                      <span className="font-mono">{formatShortTime(corr.at)}</span>
+                      <span className="inline-flex items-center gap-1 font-mono">
+                        <span className="rounded bg-white px-1.5 py-0.5 text-[9px] font-bold text-amber-900">
+                          {corr.marked_wrong ? 'WRONG' : 'NOTE'}
+                        </span>
+                        {formatShortTime(corr.at)}
+                      </span>
                     </div>
-                    <p className="mt-1 leading-snug text-slate-800">{corr.why}</p>
+                    <p className="mt-1 leading-snug text-slate-800">
+                      <ReasoningText text={corr.why} />
+                    </p>
                   </div>
                 ))}
               </div>
@@ -610,9 +669,9 @@ export function CaseDetail({
                     ))}
                   </div>
                 )}
-                <pre className="whitespace-pre-wrap rounded-2xl bg-[#F8F9FB] p-4 font-sans text-[13px] leading-relaxed text-slate-800">
-                  {openDoc.body_text || 'No text'}
-                </pre>
+                <div className="rounded-2xl border border-slate-200/70 bg-[#F8F9FB] p-4">
+                  <MarkdownView content={openDoc.body_text || 'No text'} />
+                </div>
               </div>
             ) : (
               <p className="text-[13px] text-slate-500">Restricted</p>
