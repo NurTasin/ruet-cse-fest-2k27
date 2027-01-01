@@ -265,4 +265,186 @@ describe('Run 5 regression fixes', () => {
     const ev = app.records.getCaseEvidence('R-1', 'K-2').find((e) => e.evidence_id === 'ST-9');
     expect(ev?.source_message_id).toBe('MSG-914');
   });
+
+  it('blocks duplicate read-only tool calls and triggers stranded-case recovery with tool_choice=required', async () => {
+    const llmRequests: Array<{
+      tool_choice?: string;
+      tools?: Array<{ function: { name: string } }>;
+      messages: Array<{ role: string; content: string }>;
+    }> = [];
+    let callIdx = 0;
+
+    mockServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if ((req.url ?? '').includes('/chat/completions')) {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          llmRequests.push(body);
+          callIdx += 1;
+
+          if (callIdx === 1) {
+            // Try to fetch BC-M04
+            res.end(
+              JSON.stringify({
+                model: 'test-model',
+                choices: [
+                  {
+                    finish_reason: 'tool_calls',
+                    message: {
+                      content: 'Checking BC-M04',
+                      tool_calls: [
+                        {
+                          id: 'tc-1',
+                          type: 'function',
+                          function: { name: 'fetchDocument', arguments: '{"doc_id":"BC-M04"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              }),
+            );
+            return;
+          }
+
+          if (callIdx === 2) {
+            // Repeat the exact same fetchDocument("BC-M04") call
+            res.end(
+              JSON.stringify({
+                model: 'test-model',
+                choices: [
+                  {
+                    finish_reason: 'tool_calls',
+                    message: {
+                      content: 'Checking BC-M04 again',
+                      tool_calls: [
+                        {
+                          id: 'tc-2',
+                          type: 'function',
+                          function: { name: 'fetchDocument', arguments: '{"doc_id":"BC-M04"}' },
+                        },
+                      ],
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              }),
+            );
+            return;
+          }
+
+          if (callIdx === 3) {
+            // Stop with no action -> should trigger stranded-case recovery guard
+            res.end(
+              JSON.stringify({
+                model: 'test-model',
+                choices: [{ finish_reason: 'stop', message: { content: 'Thinking...', tool_calls: [] } }],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              }),
+            );
+            return;
+          }
+
+          // Recovery call (callIdx === 4): submit ASK_CALLER
+          res.end(
+            JSON.stringify({
+              model: 'test-model',
+              choices: [
+                {
+                  finish_reason: 'tool_calls',
+                  message: {
+                    content: 'Asking caller now.',
+                    tool_calls: [
+                      {
+                        id: 'tc-rec',
+                        type: 'function',
+                        function: {
+                          name: 'action',
+                          arguments: '{"type":"ASK_CALLER","info":"HOW_IT_HAPPENED"}',
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            }),
+          );
+          return;
+        }
+
+        if (req.method === 'POST' && (req.url ?? '').includes('/cases/K-1/actions')) {
+          res.statusCode = 202;
+          res.end(JSON.stringify({ action_id: 'A-99', ready_at: '2027-01-01T23:10:00+06:00' }));
+          return;
+        }
+        if (req.method === 'POST' && (req.url ?? '').endsWith('/cases')) {
+          res.end(JSON.stringify({ case_id: 'K-1' }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+
+    await new Promise<void>((r) => mockServer!.listen(0, '127.0.0.1', () => r()));
+    const { port } = mockServer.address() as { port: number };
+
+    app = await createApp({
+      dbPath: ':memory:',
+      cityUrl: `http://127.0.0.1:${port}`,
+      cityKey: 'k',
+      llmApiKey: 'test-key',
+      llmBaseUrl: `http://127.0.0.1:${port}`,
+      llmModel: 'test-model',
+    });
+
+    app.docs.upsertDocument(
+      '',
+      {
+        id: 'BC-M04',
+        issuer: 'BCB',
+        title: 'Fraud Desk Manual, 4th edition',
+        issued: '2026-02-15',
+        effective: '2026-03-01',
+        replaces: null,
+        body: 'Freeze rule body',
+        attachment: null,
+      },
+      'Freeze rule body',
+    );
+
+    await app.caseEngine.handleEvent({
+      run_id: 'R-1',
+      n: 1,
+      kind: 'MESSAGE',
+      at: '2027-01-01T23:00:00+06:00',
+      id: 'MSG-1',
+      bank: 'BCB',
+      customer: { id: 'C-1', name: 'Test Victim', accounts: ['BC-1001'] },
+      text: 'amar 35 hajar taka churi hoyeche please help',
+      transfer_ref: null,
+      attachments: [],
+    });
+
+    // Only 1 DOCUMENT step should be logged (duplicate blocked!)
+    const docSteps = app.records.getCaseSteps('R-1', 'K-1').filter((s) => s.kind === 'DOCUMENT');
+    expect(docSteps).toHaveLength(1);
+
+    // Call 3 must have seen DUPLICATE_READ_BLOCKED in its tool message
+    const blockedMsg = llmRequests[2].messages.find((m) => m.role === 'tool' && m.content.includes('DUPLICATE_READ_BLOCKED'));
+    expect(blockedMsg).toBeDefined();
+
+    // Call 4 must be the stranded-case recovery call with tool_choice='required' and only action/closeCase
+    expect(llmRequests[3].tool_choice).toBe('required');
+    expect(llmRequests[3].tools?.map((t) => t.function.name).sort()).toEqual(['action', 'closeCase']);
+
+    // Recovery action must have been persisted
+    const actions = app.records.getCaseActions('R-1', 'K-1');
+    expect(actions).toHaveLength(1);
+    expect(actions[0].action_id).toBe('A-99');
+  });
 });

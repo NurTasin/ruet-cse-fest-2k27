@@ -36,7 +36,15 @@ export interface CaseEngineDeps {
   visionClient?: LlmClient | null;
 }
 
-const MAX_AGENT_ITERATIONS = 8;
+const MAX_AGENT_ITERATIONS = 14;
+
+const READ_ONLY_TOOLS = new Set([
+  'lookupTransfer',
+  'lookupAccount',
+  'accountTransfers',
+  'getActiveRulesForBank',
+  'fetchDocument',
+]);
 
 export class CaseEngine {
   private readonly caseLocks = new Map<string, Promise<void>>();
@@ -708,6 +716,14 @@ export class CaseEngine {
       { role: 'user', content: userPrompt },
     ];
 
+    const seenReadCalls = new Set<string>();
+    for (const docId of [...fetchedDocIds].slice(-6)) {
+      seenReadCalls.add(`fetchDocument:${JSON.stringify({ doc_id: docId })}`);
+    }
+
+    let actionSubmitted = false;
+    let caseClosed = false;
+
     for (let iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
       let res;
       try {
@@ -751,7 +767,6 @@ export class CaseEngine {
         tool_calls: res.toolCalls,
       });
 
-      let caseClosed = false;
       for (const tc of res.toolCalls) {
         let parsedArgs: Record<string, unknown> = {};
         try {
@@ -759,6 +774,26 @@ export class CaseEngine {
         } catch {
           parsedArgs = {};
         }
+
+        const canonicalKey = `${tc.function.name}:${JSON.stringify(parsedArgs)}`;
+        if (READ_ONLY_TOOLS.has(tc.function.name) && seenReadCalls.has(canonicalKey)) {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({
+              notice: 'DUPLICATE_READ_BLOCKED',
+              message:
+                'You already fetched this exact data above. Do NOT call read-only tools again for this item. Immediately submit your next action via action(...) or close the case via closeCase(...).',
+            }),
+          });
+          continue;
+        }
+
+        if (READ_ONLY_TOOLS.has(tc.function.name)) {
+          seenReadCalls.add(canonicalKey);
+        }
+
         const toolRes = await executeAgentTool(
           {
             runId,
@@ -773,6 +808,9 @@ export class CaseEngine {
           parsedArgs,
           res.content ?? undefined,
         );
+        if (tc.function.name === 'action' || tc.function.name === 'listRequests') {
+          actionSubmitted = true;
+        }
         if (toolRes.closed) caseClosed = true;
         messages.push({
           role: 'tool',
@@ -783,6 +821,84 @@ export class CaseEngine {
       }
 
       if (caseClosed) break;
+
+      if (iter === MAX_AGENT_ITERATIONS - 2 && !actionSubmitted && !caseClosed) {
+        messages.push({
+          role: 'user',
+          content:
+            'You are near the turn limit and have not submitted an action or closed the case yet. Stop reading documents and immediately call action(...) or closeCase(...).',
+        });
+      }
+    }
+
+    // Stranded-case recovery guard: ensure an OPEN case with no pending action never stalls silently
+    const freshCase = records.getCase(runId, caseId);
+    if (freshCase && freshCase.status !== 'CLOSED' && !actionSubmitted && !caseClosed) {
+      const hasPendingAction = records
+        .getCaseActions(runId, caseId)
+        .some((a) => a.status === 'PENDING');
+
+      if (!hasPendingAction) {
+        const recoveryTools = AGENT_TOOLS.filter(
+          (t) => t.function.name === 'action' || t.function.name === 'closeCase',
+        );
+        messages.push({
+          role: 'user',
+          content:
+            'This case is still OPEN with no pending action. You MUST now either submit an action (ASK_CALLER / WATCH_ACCOUNT / REQUEST_FREEZE / CONFIRM_FREEZE / ESCALATE / RELEASE_FREEZE) or call closeCase.',
+        });
+
+        try {
+          const rec = await llmClient.chat(messages, {
+            tools: recoveryTools,
+            toolChoice: 'required',
+            temperature: 0.1,
+          });
+          records.addCaseStep({
+            runId,
+            caseId,
+            cityTs,
+            kind: 'LLM_REASONING',
+            tool: `${rec.model}:recovery`,
+            output: { content: rec.content, tool_calls: rec.toolCalls.map((t) => t.function.name) },
+            result: rec.toolCalls.length > 0 ? 'RECOVERY_TOOL_CALLS' : 'RECOVERY_EMPTY',
+            reasoning: rec.content ?? `Stranded-case recovery requested ${rec.toolCalls.length} tool call(s)`,
+            llmCost: rec.costUsd,
+          });
+
+          for (const tc of rec.toolCalls) {
+            let parsedArgs: Record<string, unknown> = {};
+            try {
+              parsedArgs = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>;
+            } catch {
+              parsedArgs = {};
+            }
+            await executeAgentTool(
+              {
+                runId,
+                caseId,
+                cityTs,
+                cityClient,
+                records,
+                docs,
+                visionClient: this.deps.visionClient,
+              },
+              tc.function.name,
+              parsedArgs,
+              rec.content ?? 'Stranded-case recovery guard',
+            );
+          }
+        } catch (err) {
+          records.addCaseStep({
+            runId,
+            caseId,
+            cityTs,
+            kind: 'LLM_ERROR',
+            result: 'ERROR',
+            uncertainty: `Stranded-case recovery failed: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+      }
     }
   }
 
