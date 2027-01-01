@@ -42,7 +42,13 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<App
     apiKey: config.llmApiKey,
     baseUrl: config.llmBaseUrl,
     model: config.llmModel,
-    fallbackModel: config.llmFallbackModel,
+    fallback: {
+      apiKey: config.llmFallbackApiKey,
+      baseUrl: config.llmFallbackBaseUrl,
+      model: config.llmFallbackModel,
+      inputCostPerM: config.llmFallbackInputCostPerM,
+      outputCostPerM: config.llmFallbackOutputCostPerM,
+    },
     maxConcurrency: config.llmMaxConcurrency,
     inputCostPerM: config.llmInputCostPerM,
     outputCostPerM: config.llmOutputCostPerM,
@@ -107,6 +113,7 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<App
       in_flight: worker.activeInFlight,
       active_runs: activeRuns.map((r) => r.run_id),
       llm_configured: llmClient.isConfigured,
+      llm_fallback_configured: llmClient.hasFallback,
       indexed_documents: docs.countBaseDocuments(),
       event_counts: eventStore.countByStatus(),
     };
