@@ -175,9 +175,7 @@ export class LlmClient {
           const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
           try {
-            const url = this.baseUrl.endsWith('/v1')
-              ? `${this.baseUrl}/chat/completions`
-              : `${this.baseUrl}/chat/completions`;
+            const url = `${this.baseUrl}/chat/completions`;
             const res = await this.fetchImpl(url, {
               method: 'POST',
               headers: {

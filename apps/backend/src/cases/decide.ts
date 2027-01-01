@@ -36,7 +36,7 @@ const WRONG_FREEZE_PATTERNS =
   /\b(?:wrong(?:ly)?\s*froz\w*|account\s*froz\w*|unfreeze|release\s*freeze|hospital|supplier|salary|innocent|amar\s*taka\s*freeze|block\s*kora)\b|(?:ভুল\s*ফ্রিজ|ফ্রিজ\s*হয়ে\s*গেছে|খুলে\s*দিন|আনফ্রিজ)/i;
 
 const FRAUD_PATTERNS =
-  /\b(?:stolen|scam|hack\w*|otp|phish\w*|fraud|theft|unauthorized|chole\s*gese|churi|taka\s*gese|kichu\s*kori\s*nai|dhore\s*na|(?:otp|verification|security|one[- ]time)\s*code|code\b[^\n.]{0,30}(?:nil|diy|share|send|churi|patha|bol|চুরি))\b|(?:চুরি|কেটে\s*নিয়েছে|কোড|প্রতারণা|পাঠাইনি|চলে\s*গেছে)/i;
+  /\b(?:stolen|scam|hack\w*|otp|phish\w*|fraud|theft|unauthorized|chole\s*gese|churi|taka\s*gese|kichu\s*kori\s*nai|dhore\s*na|(?:otp|verification|security|one[- ]time)\s*code|code\b[^\n.]{0,30}(?:nil\w*|diy\w*|share\w*|send\w*|churi|patha\w*|bol\w*|চুরি))\b|(?:চুরি|কেটে\s*নিয়েছে|কোড|প্রতারণা|পাঠাইনি|চলে\s*গেছে)/i;
 
 export function runDeterministicPreChecks(params: {
   event: MessageEvent;

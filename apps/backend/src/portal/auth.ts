@@ -118,12 +118,34 @@ export function requireApprovedBank(db: AppDatabase) {
   };
 }
 
+const AUTH_RATE_WINDOW_MS = 60_000;
+const AUTH_RATE_MAX = 30;
+const authAttemptsByIp = new Map<string, number[]>();
+
+function checkAuthRateLimit(request: FastifyRequest, reply: FastifyReply): boolean {
+  if (process.env.NODE_ENV === 'test') return true;
+  const ip = request.ip || 'unknown';
+  const now = Date.now();
+  const recent = (authAttemptsByIp.get(ip) ?? []).filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+  if (recent.length >= AUTH_RATE_MAX) {
+    void reply.code(429).send({
+      error: 'RATE_LIMITED',
+      message: 'Too many authentication attempts. Please wait a minute and try again.',
+    });
+    return false;
+  }
+  recent.push(now);
+  authAttemptsByIp.set(ip, recent);
+  return true;
+}
+
 export function registerAuthRoutes(
   fastify: FastifyInstance,
   db: AppDatabase,
   cookieOpts: CookieOptions = {},
 ): void {
   fastify.post('/api/auth/admin/login', async (request, reply) => {
+    if (!checkAuthRateLimit(request, reply)) return;
     const body = (request.body ?? {}) as { email?: string; password?: string };
     const email = (body.email ?? '').trim().toLowerCase();
     const password = body.password ?? '';
@@ -143,6 +165,7 @@ export function registerAuthRoutes(
   });
 
   fastify.post('/api/auth/banks/register', async (request, reply) => {
+    if (!checkAuthRateLimit(request, reply)) return;
     const body = (request.body ?? {}) as { email?: string; password?: string; bank_id?: string };
     const email = (body.email ?? '').trim().toLowerCase();
     const password = body.password ?? '';
@@ -182,6 +205,7 @@ export function registerAuthRoutes(
   });
 
   fastify.post('/api/auth/banks/login', async (request, reply) => {
+    if (!checkAuthRateLimit(request, reply)) return;
     const body = (request.body ?? {}) as { email?: string; password?: string };
     const email = (body.email ?? '').trim().toLowerCase();
     const password = body.password ?? '';

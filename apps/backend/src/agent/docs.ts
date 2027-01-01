@@ -49,15 +49,42 @@ function inferBank(issuer: string): string | null {
   return null;
 }
 
+const BANGLA_DIGITS: Record<string, string> = {
+  '০': '0',
+  '১': '1',
+  '২': '2',
+  '৩': '3',
+  '৪': '4',
+  '৫': '5',
+  '৬': '6',
+  '৭': '7',
+  '৮': '8',
+  '৯': '9',
+};
+
+export function normalizeBanglaDigits(input: string): string {
+  return input.replace(/[০-৯]/g, (d) => BANGLA_DIGITS[d] ?? d);
+}
+
 export function extractRuleMetadata(doc: BankDocument, bodyText: string): {
   topic: string;
   requirements: FreezeRequirements;
   evidenceRequired: string[];
 } {
-  const text = `${doc.title || ''}\n${bodyText || ''}`.toLowerCase();
+  const titleLower = (doc.title || '').toLowerCase();
+  const normalizedBody = normalizeBanglaDigits(bodyText || '');
+  const text = `${doc.title || ''}\n${normalizedBody}`.toLowerCase();
 
+  // Require real freeze/fraud-rule language (avoid false positives from bare "hold", "limit", or "directive")
+  const explicitNonFreezeTitle =
+    /\b(?:schedule of charges|queue tokens?|branch hours|app|cashback|service point|loan guide|insurance claims|card services|account opening|closing the branch books|semester fees|handing over chats|writing names|signboard)\b|চার্জের তালিকা|সার্ভিস পয়েন্ট|নববর্ষ|ঈদের সময়সূচি|অ্যাপের নতুন|লেনদেনের নতুন খাতা|এজেন্টের সাইনবোর্ড/i.test(
+      titleLower,
+    );
   const mentionsFreeze =
-    /\bfreeze\b|ফ্রিজ|অস্থায়ী|hold\b|লিমিট|directive/i.test(text);
+    !explicitNonFreezeTitle &&
+    /\bfreeze(?:s|d|ing)?\b|ফ্রিজ|অস্থায়ী\s*ফ্রিজ|fast\s*freeze|emergency\s*directive|fraud\s*desk|customer\s*protection\s*manual|partner\s*guide\s*to\s*fraud/i.test(
+      text,
+    );
   const isNightRule =
     /\bnight\b|after\s*hours|রাতে|নাইট|22:00|23:00|emergency directive/i.test(text);
   const allowsTempFreeze =
@@ -73,15 +100,19 @@ export function extractRuleMetadata(doc: BankDocument, bodyText: string): {
   const requiresAccountCheck =
     /account\s*check|lookup|অ্যাকাউন্ট\s*যাচাই/i.test(text);
 
-  // Extract explicit Taka threshold numbers for escalation / police reports if present
+  // Extract explicit Taka threshold numbers (English & Bangla digits/phrases)
   let maxAmountWithoutEscalation: number | null = null;
   let maxAmountWithoutPoliceReport: number | null = null;
 
-  const escMatch = text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:approv|escalat|অনুমোদন)/i);
+  const escMatch =
+    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:approv|escalat|অনুমোদন)/i) ??
+    text.match(/([0-9,]{4,9})\s*(?:টাকার?|টাকা)?\s*(?:বেশি|উপরে|ঊর্ধ্বে)[^\n।.]{0,60}(?:অনুমোদন|approv|escalat)/i);
   if (escMatch) {
     maxAmountWithoutEscalation = Number(escMatch[1].replace(/,/g, ''));
   }
-  const policeMatch = text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:police|gd|fir|পুলিশ)/i);
+  const policeMatch =
+    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:police|gd|fir|পুলিশ)/i) ??
+    text.match(/([0-9,]{4,9})\s*(?:টাকার?|টাকা)?\s*(?:বেশি|উপরে|ঊর্ধ্বে)[^\n।.]{0,60}(?:পুলিশ|জিডি|police|gd|fir)/i);
   if (policeMatch) {
     maxAmountWithoutPoliceReport = Number(policeMatch[1].replace(/,/g, ''));
   }

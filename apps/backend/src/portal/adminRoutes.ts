@@ -85,17 +85,44 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
   });
 
   fastify.get('/api/admin/activity', { preHandler: adminGuard }, async (request) => {
-    const query = request.query as { run_id?: string; only_failures?: string };
+    const query = request.query as {
+      run_id?: string;
+      only_failures?: string;
+      bank?: string;
+      status?: string;
+      q?: string;
+      limit?: string;
+    };
     const runId = query.run_id?.trim() || null;
     const onlyFailures = query.only_failures === 'true' || query.only_failures === '1';
+    const bankFilter = query.bank?.trim().toUpperCase() || null;
+    const statusFilter = query.status?.trim().toUpperCase() || null;
+    const searchQ = query.q?.trim() || null;
+    const parsedLimit = Number(query.limit ?? 200);
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.min(Math.floor(parsedLimit), 1000) : 200;
 
     const casesParams: unknown[] = [];
-    let casesSql = `SELECT * FROM cases`;
+    const caseConds: string[] = [];
     if (runId) {
-      casesSql += ` WHERE run_id = ?`;
+      caseConds.push(`run_id = ?`);
       casesParams.push(runId);
     }
-    casesSql += ` ORDER BY opened_at DESC LIMIT 200`;
+    if (bankFilter) {
+      caseConds.push(`banks_json LIKE ?`);
+      casesParams.push(`%"${bankFilter}"%`);
+    }
+    if (statusFilter) {
+      caseConds.push(`status = ?`);
+      casesParams.push(statusFilter);
+    }
+    if (searchQ) {
+      caseConds.push(`(case_id LIKE ? OR id LIKE ? OR outcome LIKE ?)`);
+      casesParams.push(`%${searchQ}%`, `%${searchQ}%`, `%${searchQ}%`);
+    }
+    let casesSql = `SELECT * FROM cases`;
+    if (caseConds.length > 0) casesSql += ` WHERE ${caseConds.join(' AND ')}`;
+    casesSql += ` ORDER BY opened_at DESC LIMIT ?`;
+    casesParams.push(limit);
     const cases = db.prepare(casesSql).all(...casesParams);
 
     const freezesParams: unknown[] = [];
@@ -105,11 +132,16 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
       freezeConds.push(`run_id = ?`);
       freezesParams.push(runId);
     }
+    if (bankFilter) {
+      freezeConds.push(`bank = ?`);
+      freezesParams.push(bankFilter);
+    }
     if (onlyFailures) {
       freezeConds.push(`status IN ('REJECTED', 'LAPSED')`);
     }
     if (freezeConds.length > 0) freezesSql += ` WHERE ${freezeConds.join(' AND ')}`;
-    freezesSql += ` ORDER BY id DESC LIMIT 200`;
+    freezesSql += ` ORDER BY id DESC LIMIT ?`;
+    freezesParams.push(limit);
     const freezes = db.prepare(freezesSql).all(...freezesParams);
 
     const stepsParams: unknown[] = [];
@@ -122,8 +154,13 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
     if (onlyFailures) {
       stepConds.push(`(kind IN ('TOOL_ERROR', 'LLM_ERROR', 'ERROR_TIMEOUT', 'FREEZE_LAPSED') OR result IN ('ERROR', 'REJECTED', 'BANK_TIMEOUT', 'LAPSED'))`);
     }
+    if (searchQ) {
+      stepConds.push(`(case_id LIKE ? OR reasoning LIKE ? OR tool LIKE ?)`);
+      stepsParams.push(`%${searchQ}%`, `%${searchQ}%`, `%${searchQ}%`);
+    }
     if (stepConds.length > 0) stepsSql += ` WHERE ${stepConds.join(' AND ')}`;
-    stepsSql += ` ORDER BY id DESC LIMIT 250`;
+    stepsSql += ` ORDER BY id DESC LIMIT ?`;
+    stepsParams.push(Math.max(limit, 250));
     const steps = db.prepare(stepsSql).all(...stepsParams);
 
     const eventConds: string[] = [];
@@ -137,10 +174,78 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
     }
     let eventSql = `SELECT id, run_id, n, kind, status, ignore_reason, attempts, received_at FROM events`;
     if (eventConds.length > 0) eventSql += ` WHERE ${eventConds.join(' AND ')}`;
-    eventSql += ` ORDER BY id DESC LIMIT 100`;
+    eventSql += ` ORDER BY id DESC LIMIT ?`;
+    eventParams.push(Math.min(limit, 500));
     const events = db.prepare(eventSql).all(...eventParams);
 
     return { cases, freezes, steps, events };
+  });
+
+  fastify.get('/api/admin/cases/:id', { preHandler: adminGuard }, async (request, reply) => {
+    const { id } = request.params as { id: string };
+    const query = request.query as { run_id?: string };
+
+    let caseRow: Record<string, unknown> | undefined;
+    if (id.includes(':')) {
+      caseRow = db.prepare(`SELECT * FROM cases WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    } else if (query.run_id) {
+      caseRow = db
+        .prepare(`SELECT * FROM cases WHERE run_id = ? AND case_id = ?`)
+        .get(query.run_id, id) as Record<string, unknown> | undefined;
+    } else {
+      caseRow = db
+        .prepare(`SELECT * FROM cases WHERE case_id = ? ORDER BY opened_at DESC LIMIT 1`)
+        .get(id) as Record<string, unknown> | undefined;
+    }
+
+    if (!caseRow) {
+      return reply.code(404).send({ error: 'CASE_NOT_FOUND', message: 'Case not found' });
+    }
+
+    const runId = String(caseRow.run_id);
+    const caseId = String(caseRow.case_id);
+    const steps = db
+      .prepare(`SELECT * FROM case_steps WHERE run_id = ? AND case_id = ? ORDER BY seq ASC`)
+      .all(runId, caseId) as Array<Record<string, unknown>>;
+    const freezes = db
+      .prepare(`SELECT * FROM freezes WHERE run_id = ? AND case_id = ? ORDER BY id ASC`)
+      .all(runId, caseId);
+    const evidence = db
+      .prepare(`SELECT evidence_id, kind, summary, source_message_id FROM case_evidence WHERE run_id = ? AND case_id = ? ORDER BY id ASC`)
+      .all(runId, caseId);
+    const corrections = db
+      .prepare(`SELECT * FROM corrections WHERE run_id = ? AND case_id = ? ORDER BY id DESC`)
+      .all(runId, caseId);
+    const messages = db
+      .prepare(`SELECT message_id, bank, customer_id, customer_name, transfer_ref, text, city_ts FROM case_messages WHERE run_id = ? AND case_id = ? ORDER BY city_ts ASC`)
+      .all(runId, caseId);
+
+    return {
+      case: {
+        ...caseRow,
+        banks: JSON.parse(String(caseRow.banks_json || '[]')),
+        victim_accounts: JSON.parse(String(caseRow.victim_accounts_json || '[]')),
+        suspect_accounts: JSON.parse(String(caseRow.suspect_accounts_json || '[]')),
+        linked_case_ids: JSON.parse(String(caseRow.linked_case_ids_json || '[]')),
+      },
+      steps: steps.map((s) => ({
+        seq: s.seq,
+        city_ts: s.city_ts,
+        real_ts: s.real_ts,
+        kind: s.kind,
+        tool: s.tool,
+        result: s.result,
+        document_ids: JSON.parse(String(s.document_ids_json || '[]')),
+        evidence_ids: JSON.parse(String(s.evidence_ids_json || '[]')),
+        reasoning: s.reasoning,
+        uncertainty: s.uncertainty,
+        llm_cost: Number(Number(s.llm_cost || 0).toFixed(6)),
+      })),
+      freezes,
+      evidence,
+      corrections,
+      messages,
+    };
   });
 
   fastify.get('/api/admin/costs', { preHandler: adminGuard }, async (request) => {

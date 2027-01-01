@@ -1,10 +1,49 @@
+import { execFile } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { promisify } from 'node:util';
 import { LlmClient } from './llm.js';
+import { maskPhoneNumbers } from '../records/privacy.js';
+
+const execFileAsync = promisify(execFile);
 
 export interface PdfExtractionResult {
   text: string;
   isScanned: boolean;
   extractedFields: Record<string, string | null>;
   costUsd: number;
+}
+
+/**
+ * Best-effort conversion of first PDF pages to PNG via pdftoppm (poppler-utils).
+ * Returns empty array if pdftoppm is unavailable so vision callers can fall back to PDF data URI.
+ */
+async function renderPdfPagesToPng(pdfBuffer: Buffer, maxPages = 2): Promise<Buffer[]> {
+  let tmpDir = '';
+  try {
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'gh-pdf-'));
+    const inputPath = path.join(tmpDir, 'input.pdf');
+    const outPrefix = path.join(tmpDir, 'page');
+    await fs.writeFile(inputPath, pdfBuffer);
+    await execFileAsync('pdftoppm', ['-png', '-r', '150', '-f', '1', '-l', String(maxPages), inputPath, outPrefix], {
+      timeout: 15_000,
+    });
+    const files = (await fs.readdir(tmpDir))
+      .filter((f) => f.startsWith('page') && f.endsWith('.png'))
+      .sort();
+    const pages: Buffer[] = [];
+    for (const file of files) {
+      pages.push(await fs.readFile(path.join(tmpDir, file)));
+    }
+    return pages;
+  } catch {
+    return [];
+  } finally {
+    if (tmpDir) {
+      await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -40,7 +79,20 @@ export async function extractPdfClaims(
 
   if (isScanned && visionClient?.isConfigured) {
     try {
-      const b64 = pdfBuffer.toString('base64');
+      const pngPages = await renderPdfPagesToPng(pdfBuffer, 2);
+      const imageParts: Array<Record<string, unknown>> =
+        pngPages.length > 0
+          ? pngPages.map((buf) => ({
+              type: 'image_url',
+              image_url: { url: `data:image/png;base64,${buf.toString('base64')}` },
+            }))
+          : [
+              {
+                type: 'image_url',
+                image_url: { url: `data:application/pdf;base64,${pdfBuffer.toString('base64')}` },
+              },
+            ];
+
       const res = await visionClient.chat(
         [
           {
@@ -54,10 +106,7 @@ export async function extractPdfClaims(
             role: 'user',
             content: [
               { type: 'text', text: `Extract text and key fields from PDF file: ${filename}` },
-              {
-                type: 'image_url',
-                image_url: { url: `data:application/pdf;base64,${b64}` },
-              },
+              ...imageParts,
             ],
           },
         ],
@@ -84,8 +133,11 @@ export async function extractPdfClaims(
           costUsd,
         };
       }
-    } catch {
-      // Vision call failed; return whatever text we have
+    } catch (err) {
+      console.warn(
+        `[vision] Extraction failed for ${filename}:`,
+        maskPhoneNumbers(err instanceof Error ? err.message : String(err)),
+      );
     }
   }
 
