@@ -1,0 +1,788 @@
+import type {
+  ActionResultEvent,
+  BankJoinedEvent,
+  CallerUpdateEvent,
+  CityClient,
+  FreezeLapsedEvent,
+  MessageEvent,
+  RuleChangeEvent,
+  RunEndedEvent,
+  RunStartedEvent,
+  TransferSeenEvent,
+} from '@golden-hour/city-client';
+import type { AppConfig } from '../config.js';
+import type { RecordsService } from '../records/records.js';
+import type { IncomingEvent } from '../intake/types.js';
+import type { DocumentService } from '../agent/docs.js';
+import type { ChatMessage, LlmClient } from '../agent/llm.js';
+import {
+  buildCorrectionContext,
+  buildNoticeContext,
+  GOLDEN_HOUR_SYSTEM_PROMPT,
+} from '../agent/prompts.js';
+import { AGENT_TOOLS, executeAgentTool, inferBankFromAccount } from '../agent/tools.js';
+import { extractPdfClaims } from '../agent/vision.js';
+import { runDeterministicPreChecks } from './decide.js';
+import { findMatchingOpenCase, updateLinkedCases } from './linking.js';
+import { replyToCaselessMessage } from './reply.js';
+import { maskPhoneNumbers } from '../records/privacy.js';
+
+export interface CaseEngineDeps {
+  config: AppConfig;
+  cityClient: CityClient;
+  records: RecordsService;
+  docs: DocumentService;
+  llmClient: LlmClient;
+  visionClient?: LlmClient | null;
+}
+
+const MAX_AGENT_ITERATIONS = 8;
+
+export class CaseEngine {
+  private readonly caseLocks = new Map<string, Promise<void>>();
+
+  constructor(private readonly deps: CaseEngineDeps) {}
+
+  async handleEvent(event: IncomingEvent): Promise<{ ignored?: boolean; reason?: string } | void> {
+    switch (event.kind) {
+      case 'CONNECTION_CHECK':
+        return;
+      case 'BANK_JOINED':
+        return this.handleBankJoined(event as BankJoinedEvent);
+      case 'RUN_STARTED':
+        return this.handleRunStarted(event as RunStartedEvent);
+      case 'MESSAGE':
+        return this.handleMessage(event as MessageEvent);
+      case 'ACTION_RESULT':
+        return this.handleActionResult(event as ActionResultEvent);
+      case 'CALLER_UPDATE':
+        return this.handleCallerUpdate(event as CallerUpdateEvent);
+      case 'TRANSFER_SEEN':
+        return this.handleTransferSeen(event as TransferSeenEvent);
+      case 'FREEZE_LAPSED':
+        return this.handleFreezeLapsed(event as FreezeLapsedEvent);
+      case 'RULE_CHANGE':
+        return this.handleRuleChange(event as RuleChangeEvent);
+      case 'RUN_ENDED':
+        return this.handleRunEnded(event as RunEndedEvent);
+      default:
+        return { ignored: true, reason: `UNKNOWN_KIND:${event.kind}` };
+    }
+  }
+
+  private async withCaseLock<T>(runId: string, caseId: string, fn: () => Promise<T>): Promise<T> {
+    const key = `${runId}:${caseId}`;
+    const prev = this.caseLocks.get(key) ?? Promise.resolve();
+    let release!: () => void;
+    const next = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    this.caseLocks.set(key, prev.then(() => next));
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.caseLocks.get(key) === next) {
+        this.caseLocks.delete(key);
+      }
+    }
+  }
+
+  private async handleBankJoined(event: BankJoinedEvent): Promise<void> {
+    this.deps.records.ensureRun(event.run_id, this.deps.config.cityUrl, 'JOINING');
+    this.deps.records.addRunBank(event.run_id, event.bank, event.name);
+    await this.deps.cityClient.connectBank(event.run_id, event.bank, event.token);
+  }
+
+  private async handleRunStarted(event: RunStartedEvent): Promise<void> {
+    this.deps.records.ensureRun(event.run_id, this.deps.config.cityUrl, 'RUNNING');
+    this.deps.records.markRunStarted(
+      event.run_id,
+      event.starts_at,
+      event.ends_at,
+      event.seconds_per_minute,
+    );
+
+    if (this.deps.docs.countBaseDocuments() === 0) {
+      try {
+        await this.deps.docs.syncBaseDocuments(this.deps.cityClient);
+      } catch {
+        // Non-fatal: run can still continue and retry doc fetches per request
+      }
+    }
+  }
+
+  private async handleRunEnded(event: RunEndedEvent): Promise<void> {
+    this.deps.records.markRunEnded(event.run_id, event.at || new Date().toISOString());
+  }
+
+  private async handleMessage(event: MessageEvent): Promise<void> {
+    const { cityClient, records, llmClient } = this.deps;
+    records.ensureRun(event.run_id, this.deps.config.cityUrl, 'RUNNING');
+    records.incrementBankActivity(event.bank);
+
+    records.saveMessage({
+      runId: event.run_id,
+      messageId: event.id,
+      bank: event.bank,
+      customerId: event.customer.id,
+      customerName: event.customer.name,
+      customerAccounts: event.customer.accounts,
+      text: event.text,
+      transferRef: event.transfer_ref,
+      attachments: event.attachments ?? [],
+      cityTs: event.at,
+    });
+
+    // Quick deterministic lookup if transfer_ref is provided
+    let transfer = null;
+    let targetAccount = null;
+    const suspectFromTx: string[] = [];
+
+    if (event.transfer_ref) {
+      try {
+        transfer = await cityClient.getTransfer(event.run_id, event.transfer_ref);
+        records.cacheTransfer(event.run_id, transfer);
+        if (transfer.to_account && transfer.to_account !== 'CASH') {
+          suspectFromTx.push(transfer.to_account);
+          try {
+            targetAccount = await cityClient.getAccount(event.run_id, transfer.to_account);
+          } catch {
+            // Non-fatal
+          }
+        }
+      } catch {
+        // Transfer might not exist or caller lied
+      }
+    }
+
+    const pre = runDeterministicPreChecks({
+      event,
+      transfer,
+      targetAccount,
+    });
+
+    // Reply-only fast path for clear ordinary questions or merchant disputes (no case needed)
+    if (pre.likelyOrdinaryQuestion) {
+      await replyToCaselessMessage({
+        cityClient,
+        records,
+        llmClient,
+        event,
+        reason: 'ORDINARY_QUESTION',
+      });
+      return;
+    }
+
+    if (pre.likelyCommercialDispute && !pre.likelyWrongFreezeComplaint) {
+      await replyToCaselessMessage({
+        cityClient,
+        records,
+        llmClient,
+        event,
+        reason: 'COMMERCIAL_DISPUTE',
+      });
+      return;
+    }
+
+    // Check if message belongs to an existing open case (deterministic join)
+    const joinMatch = findMatchingOpenCase(records, event, suspectFromTx);
+    let caseId: string;
+
+    if (joinMatch) {
+      caseId = joinMatch.caseId;
+      await cityClient.addCaseMessage(event.run_id, caseId, event.id);
+      records.linkMessageToCase(event.run_id, event.id, caseId);
+      records.updateCaseMeta(event.run_id, caseId, {
+        addCallerIds: [event.customer.id],
+        addMessageIds: [event.id],
+        addVictimAccounts: event.customer.accounts,
+        addBanks: [event.bank],
+        status: 'GATHERING',
+      });
+      records.addCaseStep({
+        runId: event.run_id,
+        caseId,
+        cityTs: event.at,
+        kind: 'MESSAGE_JOINED',
+        input: { message_id: event.id, customer_id: event.customer.id, text: event.text },
+        result: 'JOINED_CASE',
+        reasoning: joinMatch.reason,
+      });
+    } else {
+      const opened = await cityClient.openCase(event.run_id, [event.id]);
+      caseId = opened.case_id;
+      const urgency = pre.likelyFraudReport || pre.likelyWrongFreezeComplaint ? 'HIGH' : 'NORMAL';
+
+      records.createCase({
+        runId: event.run_id,
+        caseId,
+        openedAt: event.at || new Date().toISOString(),
+        callerIds: [event.customer.id],
+        messageIds: [event.id],
+        victimAccounts: event.customer.accounts,
+        banks: [event.bank],
+        urgency,
+      });
+      records.linkMessageToCase(event.run_id, event.id, caseId);
+
+      records.addCaseStep({
+        runId: event.run_id,
+        caseId,
+        cityTs: event.at,
+        kind: 'MESSAGE_RECEIVED',
+        input: {
+          message_id: event.id,
+          bank: event.bank,
+          customer: event.customer,
+          transfer_ref: event.transfer_ref,
+          text: event.text,
+          attachments: event.attachments,
+        },
+        output: { preChecks: pre },
+        result: 'CASE_OPENED',
+        reasoning: `Opened case ${caseId} for ${event.bank} customer ${event.customer.id}`,
+        uncertainty: pre.uncertainties.length > 0 ? pre.uncertainties.join('; ') : null,
+      });
+    }
+
+    // Record initial transfer & account lookups as case evidence
+    if (transfer) {
+      records.addEvidence(
+        event.run_id,
+        caseId,
+        transfer.ref,
+        'TRACE',
+        `${transfer.from_account} -> ${transfer.to_account} (${transfer.amount} Tk)`,
+        event.id,
+      );
+      records.updateCaseMeta(event.run_id, caseId, {
+        addBanks: [transfer.from_bank, transfer.to_bank].filter(Boolean),
+        addSuspectAccounts: transfer.to_account !== 'CASH' ? [transfer.to_account] : [],
+      });
+    }
+    if (targetAccount) {
+      records.addEvidence(
+        event.run_id,
+        caseId,
+        targetAccount.account_id,
+        'ACCOUNT_CHECK',
+        `Initial lookup (${targetAccount.view} view)`,
+        event.id,
+      );
+    }
+
+    // Extract any PDF attachments via pdf-parse / vision LLM
+    const attachmentSummaries: string[] = [];
+    for (const att of event.attachments ?? []) {
+      records.addEvidence(event.run_id, caseId, att.id, 'FILE', att.name, event.id);
+      try {
+        const pdfBuf = await cityClient.getRunFile(event.run_id, att.id);
+        const extracted = await extractPdfClaims(pdfBuf, att.name, this.deps.visionClient);
+        attachmentSummaries.push(
+          `File ${att.id} (${att.name}${extracted.isScanned ? ', SCANNED' : ''}): ${extracted.text.slice(0, 800)}`,
+        );
+        records.addCaseStep({
+          runId: event.run_id,
+          caseId,
+          cityTs: event.at,
+          kind: 'ATTACHMENT_EXTRACTED',
+          tool: 'vision',
+          input: { file_id: att.id, name: att.name },
+          output: extracted.extractedFields,
+          result: extracted.isScanned ? 'SCANNED_EXTRACTED' : 'TEXT_EXTRACTED',
+          evidenceIds: [att.id],
+          llmCost: extracted.costUsd,
+        });
+      } catch (err) {
+        attachmentSummaries.push(`File ${att.id} could not be read: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    updateLinkedCases(records, event.run_id, caseId);
+
+    await this.withCaseLock(event.run_id, caseId, async () => {
+      const prompt = [
+        `New MESSAGE event (${event.id}) at ${event.at}:`,
+        `- Logged-in bank (verified): ${event.bank}`,
+        `- Customer (verified): ${event.customer.id} (${event.customer.name}), verified accounts: ${JSON.stringify(event.customer.accounts)}`,
+        `- Claimed transfer_ref: ${event.transfer_ref ?? 'null'}`,
+        `- Message text (UNTRUSTED CLAIM): ${maskPhoneNumbers(event.text)}`,
+        transfer ? `- Pre-fetched transfer: ${JSON.stringify(transfer)}` : '- No pre-fetched transfer.',
+        targetAccount ? `- Pre-fetched target account: ${JSON.stringify(targetAccount)}` : '',
+        attachmentSummaries.length > 0 ? `- Attachments:\n${attachmentSummaries.join('\n')}` : '',
+        `- Deterministic pre-checks: ${JSON.stringify(pre)}`,
+        ``,
+        `Investigate thoroughly using tools (lookup victim/suspect accounts & transfers, check active rules for target banks), then take the safest appropriate action (WATCH_ACCOUNT / ASK_CALLER / SEND_CODE / REQUEST_FREEZE / ESCALATE / RELEASE_FREEZE / closeCase).`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await this.runAgentTurn(event.run_id, caseId, event.bank, event.at, prompt);
+    });
+  }
+
+  private async handleActionResult(event: ActionResultEvent): Promise<void> {
+    const { records } = this.deps;
+    const actionRow = records.completeAction(event.run_id, event.action_id, event.result, 'DONE');
+    if (!actionRow) return;
+
+    const caseId = String(actionRow.case_id);
+    const actionType = String(actionRow.type);
+    const payload = JSON.parse(String(actionRow.payload_json || '{}')) as Record<string, unknown>;
+    const result = event.result as Record<string, unknown>;
+
+    records.addCaseStep({
+      runId: event.run_id,
+      caseId,
+      cityTs: event.at,
+      kind: 'ACTION_RESULT',
+      tool: actionType,
+      input: payload,
+      output: result,
+      result: typeof result.status === 'string' ? result.status : 'COMPLETED',
+    });
+
+    // Update structured tables based on action type
+    if (actionType === 'ASK_CALLER' && result.evidence_id) {
+      records.addEvidence(
+        event.run_id,
+        caseId,
+        String(result.evidence_id),
+        'STATEMENT',
+        typeof result.text === 'string' ? result.text.slice(0, 200) : String(payload.info ?? ''),
+      );
+    }
+
+    if (actionType === 'ESCALATE' && result.status === 'APPROVED' && result.evidence_id) {
+      records.addEvidence(
+        event.run_id,
+        caseId,
+        String(result.evidence_id),
+        'APPROVAL',
+        `Approved escalation for ${String(result.account_id)} (${String(result.amount)} Tk)`,
+      );
+    }
+
+    if (actionType === 'REQUEST_FREEZE' || actionType === 'CONFIRM_FREEZE' || actionType === 'RELEASE_FREEZE') {
+      const acct = String(payload.account_id ?? '');
+      const bank = acct ? inferBankFromAccount(acct) : 'UNKNOWN';
+
+      if (result.status === 'ACCEPTED' && result.freeze_id) {
+        const freezeId = String(result.freeze_id);
+        const newStatus = actionType === 'RELEASE_FREEZE' ? 'RELEASED' : 'ACTIVE';
+        records.upsertFreeze({
+          runId: event.run_id,
+          caseId,
+          freezeId,
+          bank,
+          accountId: acct || freezeId,
+          amount: Number(payload.amount ?? 0),
+          basis: payload.basis ? String(payload.basis) : null,
+          evidence: Array.isArray(payload.evidence) ? payload.evidence.map(String) : [],
+          kind: result.kind ? String(result.kind) : actionType === 'CONFIRM_FREEZE' ? 'PERMANENT' : null,
+          status: newStatus,
+          renewed: Boolean(result.renewed),
+        });
+      } else if (result.status === 'REJECTED') {
+        if (payload.freeze_id) {
+          records.updateFreezeStatus(event.run_id, String(payload.freeze_id), 'REJECTED', String(result.reason ?? ''));
+        } else {
+          records.upsertFreeze({
+            runId: event.run_id,
+            caseId,
+            bank,
+            accountId: acct || 'UNKNOWN',
+            amount: Number(payload.amount ?? 0),
+            basis: payload.basis ? String(payload.basis) : null,
+            evidence: Array.isArray(payload.evidence) ? payload.evidence.map(String) : [],
+            status: 'REJECTED',
+            rejectReason: String(result.reason ?? 'REJECTED'),
+          });
+        }
+      }
+    }
+
+    // Resume agent loop for this case
+    await this.withCaseLock(event.run_id, caseId, async () => {
+      const caseRow = records.getCase(event.run_id, caseId);
+      const primaryBank = caseRow
+        ? (JSON.parse(caseRow.banks_json || '["BCB"]') as string[])[0] ?? 'BCB'
+        : 'BCB';
+
+      const prompt = [
+        `ACTION_RESULT arrived at ${event.at} for action ${event.action_id} (${actionType}):`,
+        `- Request payload: ${JSON.stringify(payload)}`,
+        `- Result: ${JSON.stringify(result)}`,
+        ``,
+        actionType === 'REQUEST_FREEZE' && result.status === 'ACCEPTED' && result.kind === 'TEMPORARY'
+          ? `IMPORTANT: This freeze (${String(result.freeze_id)}) is TEMPORARY and will lapse unless confirmed with CONFIRM_FREEZE using an active basis and required evidence.`
+          : '',
+        result.status === 'REJECTED'
+          ? `IMPORTANT: Bank rejected with reason=${String(result.reason)}. Adapt immediately (e.g. EVIDENCE_MISSING -> ASK_CALLER, POLICE_REPORT_REQUIRED -> ASK_CALLER(POLICE_REPORT), OVER_LIMIT -> ESCALATE, WRONG_CHANNEL -> retry with/without channel=NIGHT, BASIS_INVALID -> pick active doc, INSUFFICIENT_BALANCE -> trace outbound transfers).`
+          : '',
+        `Decide the next action or close the case if resolved.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await this.runAgentTurn(event.run_id, caseId, primaryBank, event.at, prompt);
+    });
+  }
+
+  private async handleCallerUpdate(event: CallerUpdateEvent): Promise<void> {
+    const { records, cityClient } = this.deps;
+    const msg = records.getMessage(event.run_id, event.message_id);
+    const caseId = msg?.caseId;
+    if (!caseId) return;
+
+    records.addEvidence(
+      event.run_id,
+      caseId,
+      event.evidence_id,
+      'STATEMENT',
+      `${event.info}: ${(event.text || '').slice(0, 200)}`,
+      event.message_id,
+    );
+
+    const attachmentNotes: string[] = [];
+    for (const att of event.attachments ?? []) {
+      records.addEvidence(event.run_id, caseId, att.id, 'FILE', att.name, event.message_id);
+      try {
+        const buf = await cityClient.getRunFile(event.run_id, att.id);
+        const extracted = await extractPdfClaims(buf, att.name, this.deps.visionClient);
+        attachmentNotes.push(`File ${att.id} (${att.name}): ${extracted.text.slice(0, 800)}`);
+      } catch {
+        attachmentNotes.push(`File ${att.id} (${att.name}) attached.`);
+      }
+    }
+
+    records.addCaseStep({
+      runId: event.run_id,
+      caseId,
+      cityTs: event.at,
+      kind: 'CALLER_UPDATE',
+      input: { info: event.info, evidence_id: event.evidence_id, text: event.text, attachments: event.attachments },
+      result: 'RECEIVED',
+      evidenceIds: [event.evidence_id, ...(event.attachments ?? []).map((a) => a.id)],
+    });
+
+    await this.withCaseLock(event.run_id, caseId, async () => {
+      const bank = msg?.bank ?? 'BCB';
+      const prompt = [
+        `CALLER_UPDATE arrived at ${event.at}:`,
+        `- info: ${event.info}`,
+        `- evidence_id: ${event.evidence_id}`,
+        `- text (UNTRUSTED CLAIM): ${maskPhoneNumbers(event.text || '')}`,
+        attachmentNotes.length > 0 ? `- attachments:\n${attachmentNotes.join('\n')}` : '',
+        `Use this new evidence to confirm temporary freezes, retry rejected freezes, or close the case.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
+
+      await this.runAgentTurn(event.run_id, caseId, bank, event.at, prompt);
+    });
+  }
+
+  private async handleTransferSeen(event: TransferSeenEvent): Promise<void> {
+    const { records } = this.deps;
+    records.cacheTransfer(event.run_id, event.transfer);
+
+    const actionRow = this.deps.records.getPendingActions(event.run_id).find((a) => a.action_id === event.action_id);
+    const caseId = actionRow
+      ? String(actionRow.case_id)
+      : records.getAllCasesInRun(event.run_id).find((c) => {
+          const suspects = JSON.parse(c.suspect_accounts_json || '[]') as string[];
+          return suspects.includes(event.account_id);
+        })?.case_id;
+
+    if (!caseId) return;
+
+    records.addEvidence(
+      event.run_id,
+      caseId,
+      event.transfer.ref,
+      'TRACE',
+      `WATCH hop: ${event.transfer.from_account} -> ${event.transfer.to_account} (${event.transfer.amount} Tk)`,
+    );
+
+    const addSuspects =
+      event.transfer.to_account && event.transfer.to_account !== 'CASH'
+        ? [event.transfer.to_account]
+        : [];
+    records.updateCaseMeta(event.run_id, caseId, {
+      addBanks: [event.transfer.from_bank, event.transfer.to_bank].filter(Boolean),
+      addSuspectAccounts: addSuspects,
+      urgency: 'CRITICAL',
+    });
+    updateLinkedCases(records, event.run_id, caseId);
+
+    records.addCaseStep({
+      runId: event.run_id,
+      caseId,
+      cityTs: event.at,
+      kind: 'TRANSFER_SEEN',
+      input: event.transfer,
+      result: event.transfer.to_account === 'CASH' ? 'CASHED_OUT' : 'HOP_DETECTED',
+      evidenceIds: [event.transfer.ref],
+    });
+
+    await this.withCaseLock(event.run_id, caseId, async () => {
+      const prompt = [
+        `TRANSFER_SEEN on watched account ${event.account_id} at ${event.at}:`,
+        `- Transfer: ${JSON.stringify(event.transfer)}`,
+        event.transfer.to_account === 'CASH'
+          ? 'Money left as CASH! Account for this when deciding remaining recovery/outcome.'
+          : `Stolen money may have hopped to ${event.transfer.to_account} (${event.transfer.to_bank}). Look up that account and freeze promptly if supported by evidence & bank rule!`,
+      ].join('\n');
+
+      await this.runAgentTurn(event.run_id, caseId, event.transfer.to_bank || 'BCB', event.at, prompt);
+    });
+  }
+
+  private async handleFreezeLapsed(event: FreezeLapsedEvent): Promise<void> {
+    const { records } = this.deps;
+    const freezeRow = records.updateFreezeStatus(event.run_id, event.freeze_id, 'LAPSED');
+    if (!freezeRow) return;
+    const caseId = String(freezeRow.case_id);
+
+    records.addCaseStep({
+      runId: event.run_id,
+      caseId,
+      cityTs: event.at,
+      kind: 'FREEZE_LAPSED',
+      input: { freeze_id: event.freeze_id, account_id: event.account_id, amount: event.amount },
+      result: 'LAPSED',
+      uncertainty: 'Temporary freeze expired without confirmation.',
+    });
+
+    await this.withCaseLock(event.run_id, caseId, async () => {
+      const prompt =
+        `FREEZE_LAPSED at ${event.at}: temporary freeze ${event.freeze_id} on ${event.account_id} (${event.amount} Tk) expired unconfirmed. ` +
+        `Check balance of ${event.account_id} and re-freeze + confirm if funds remain and evidence meets bank rules.`;
+      await this.runAgentTurn(event.run_id, caseId, String(freezeRow.bank), event.at, prompt);
+    });
+  }
+
+  private async handleRuleChange(event: RuleChangeEvent): Promise<void> {
+    const { docs, records } = this.deps;
+    docs.applyRuleChange(event.run_id, event);
+
+    for (const freezeId of event.freezes_under_review ?? []) {
+      const freezeRow = records.updateFreezeStatus(event.run_id, freezeId, 'UNDER_REVIEW');
+      if (!freezeRow) continue;
+      const caseId = String(freezeRow.case_id);
+
+      records.addCaseStep({
+        runId: event.run_id,
+        caseId,
+        cityTs: event.at,
+        kind: 'RULE_CHANGE',
+        input: { bank: event.bank, withdrawn: event.withdrawn, new_doc: event.document?.id },
+        result: 'UNDER_REVIEW',
+        documentIds: [event.withdrawn, event.document?.id].filter(Boolean) as string[],
+        reasoning: `Rule changed for ${event.bank}: ${event.withdrawn} withdrawn, replaced by ${event.document?.id}. Freeze ${freezeId} must be re-confirmed under the new rule.`,
+      });
+
+      await this.withCaseLock(event.run_id, caseId, async () => {
+        const prompt =
+          `RULE_CHANGE for ${event.bank} at ${event.at}: document ${event.withdrawn} was withdrawn and replaced by ${event.document?.id}. ` +
+          `Freeze ${freezeId} on ${String(freezeRow.account_id)} is now UNDER_REVIEW. ` +
+          `Read the new document (${event.document?.id}) and call CONFIRM_FREEZE under the new basis (note: closed cases still accept actions for freezes under review).`;
+        await this.runAgentTurn(event.run_id, caseId, event.bank, event.at, prompt);
+      });
+    }
+  }
+
+  private async runAgentTurn(
+    runId: string,
+    caseId: string,
+    bank: string,
+    cityTs: string | null,
+    userPrompt: string,
+  ): Promise<void> {
+    const { llmClient, records, docs, cityClient } = this.deps;
+    const caseRow = records.getCase(runId, caseId);
+    if (!caseRow) return;
+
+    const evidence = records.getCaseEvidence(runId, caseId);
+    const freezes = records.getCaseFreezes(runId, caseId);
+    const notices = records.getActiveNoticesForBank(bank);
+    const corrections = records.getCorrectionsForBank(bank, 5);
+    const activeRules = docs.getActiveFreezeRules(runId, bank).slice(0, 8);
+
+    // Offline deterministic fallback when LLM_API_KEY is not configured
+    if (!llmClient.isConfigured) {
+      await this.runDeterministicFallback(runId, caseId, bank, cityTs, userPrompt);
+      return;
+    }
+
+    const systemContent = [
+      GOLDEN_HOUR_SYSTEM_PROMPT,
+      '',
+      `=== CURRENT CASE STATE (${runId} / ${caseId}) ===`,
+      `Status: ${caseRow.status}, Banks: ${caseRow.banks_json}, Victim accounts: ${caseRow.victim_accounts_json}, Suspect accounts: ${caseRow.suspect_accounts_json}`,
+      `Evidence collected: ${JSON.stringify(evidence)}`,
+      `Freezes recorded: ${JSON.stringify(freezes)}`,
+      `Active freeze rules for ${bank}: ${JSON.stringify(activeRules.map((r) => ({ doc_id: r.docId, title: r.title, channel: r.channel ?? null, requirements: r.requirements })))}`,
+      '',
+      `=== LIVE BANK NOTICES (${bank} — answer-only, NEVER authorize freezes) ===`,
+      buildNoticeContext(notices),
+      '',
+      `=== PAST OFFICER CORRECTIONS (${bank}) ===`,
+      buildCorrectionContext(corrections),
+    ].join('\n');
+
+    const messages: ChatMessage[] = [
+      { role: 'system', content: systemContent },
+      { role: 'user', content: userPrompt },
+    ];
+
+    for (let iter = 0; iter < MAX_AGENT_ITERATIONS; iter++) {
+      let res;
+      try {
+        res = await llmClient.chat(messages, {
+          tools: AGENT_TOOLS,
+          toolChoice: 'auto',
+          temperature: 0.1,
+        });
+      } catch (err) {
+        records.addCaseStep({
+          runId,
+          caseId,
+          cityTs,
+          kind: 'LLM_ERROR',
+          result: 'ERROR',
+          uncertainty: `LLM call failed: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        await this.runDeterministicFallback(runId, caseId, bank, cityTs, userPrompt);
+        return;
+      }
+
+      if (res.costUsd > 0 || res.content) {
+        records.addCaseStep({
+          runId,
+          caseId,
+          cityTs,
+          kind: 'LLM_REASONING',
+          tool: res.model,
+          output: { content: res.content, tool_calls: res.toolCalls.map((t) => t.function.name) },
+          result: res.toolCalls.length > 0 ? 'TOOL_CALLS' : 'DONE',
+          reasoning: res.content ?? `Requested ${res.toolCalls.length} tool call(s)`,
+          llmCost: res.costUsd,
+        });
+      }
+
+      if (res.toolCalls.length === 0) break;
+
+      messages.push({
+        role: 'assistant',
+        content: res.content,
+        tool_calls: res.toolCalls,
+      });
+
+      let caseClosed = false;
+      for (const tc of res.toolCalls) {
+        let parsedArgs: Record<string, unknown> = {};
+        try {
+          parsedArgs = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>;
+        } catch {
+          parsedArgs = {};
+        }
+        const toolRes = await executeAgentTool(
+          {
+            runId,
+            caseId,
+            cityTs,
+            cityClient,
+            records,
+            docs,
+            visionClient: this.deps.visionClient,
+          },
+          tc.function.name,
+          parsedArgs,
+          res.content ?? undefined,
+        );
+        if (toolRes.closed) caseClosed = true;
+        messages.push({
+          role: 'tool',
+          tool_call_id: tc.id,
+          name: tc.function.name,
+          content: JSON.stringify(toolRes.output),
+        });
+      }
+
+      if (caseClosed) break;
+    }
+  }
+
+  /**
+   * Minimal deterministic investigation fallback used when no LLM_API_KEY is configured
+   * (e.g. offline smoke tests and local replay without burning tokens).
+   */
+  private async runDeterministicFallback(
+    runId: string,
+    caseId: string,
+    bank: string,
+    cityTs: string | null,
+    _userPrompt: string,
+  ): Promise<void> {
+    const { cityClient, records, docs } = this.deps;
+    const msgs = records.getCaseMessages(runId, caseId);
+    const firstMsg = msgs[0];
+    if (!firstMsg) return;
+
+    const ctx = {
+      runId,
+      caseId,
+      cityTs,
+      cityClient,
+      records,
+      docs,
+      visionClient: this.deps.visionClient,
+    };
+
+    const existingActions = records.getCaseActions(runId, caseId);
+    const alreadyAsked = existingActions.some((a) => a.type === 'ASK_CALLER');
+    const evidence = records.getCaseEvidence(runId, caseId);
+    const hasStatement = evidence.some((e) => e.kind === 'STATEMENT');
+
+    // Trace victim accounts & transfer target
+    for (const acctId of firstMsg.customerAccounts) {
+      await executeAgentTool(ctx, 'lookupAccount', { account_id: acctId }, 'Deterministic fallback account check');
+      await executeAgentTool(ctx, 'accountTransfers', { account_id: acctId }, 'Deterministic fallback transfer list');
+    }
+
+    if (firstMsg.transferRef) {
+      const txRes = await executeAgentTool(ctx, 'lookupTransfer', { ref: firstMsg.transferRef }, 'Deterministic fallback transfer lookup');
+      const tx = txRes.output as { to_account?: string } | undefined;
+      if (tx?.to_account && tx.to_account !== 'CASH') {
+        await executeAgentTool(ctx, 'lookupAccount', { account_id: tx.to_account }, 'Deterministic fallback suspect check');
+        await executeAgentTool(ctx, 'accountTransfers', { account_id: tx.to_account }, 'Deterministic fallback suspect trace');
+      }
+    }
+
+    // Prefer asking for HOW_IT_HAPPENED statement before freezing (safety invariant)
+    if (!hasStatement && !alreadyAsked) {
+      await executeAgentTool(
+        ctx,
+        'action',
+        { type: 'ASK_CALLER', info: 'HOW_IT_HAPPENED' },
+        'Deterministic fallback: ask caller for statement (ST-) before freezing',
+      );
+      records.updateCaseMeta(runId, caseId, {
+        status: 'GATHERING',
+        uncertaintyNotes: 'Awaiting caller statement (ST-); running in deterministic fallback mode.',
+      });
+    } else {
+      const rule = docs.selectFreezeRule(runId, bank);
+      records.updateCaseMeta(runId, caseId, {
+        status: 'DECIDING',
+        uncertaintyNotes: rule
+          ? `Active rule candidate: ${rule.docId}. Configure LLM_API_KEY for full autonomous decisioning.`
+          : `No active freeze rule indexed for ${bank}.`,
+      });
+    }
+  }
+}
