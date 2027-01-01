@@ -1,0 +1,19 @@
+# Node
+node_modules/
+dist/
+*.log
+
+# Env / secrets
+.env
+.env.local
+
+# Local runtime data (SQLite records from runs)
+*.db
+*.sqlite
+*.sqlite3
+
+# Local evaluator reference material (from reference.zip, never commit)
+/testcases/
+
+# OS / editor
+.DS_Store
