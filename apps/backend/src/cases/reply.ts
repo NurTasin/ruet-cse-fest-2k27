@@ -3,6 +3,7 @@ import type { RecordsService } from '../records/records.js';
 import type { DocumentService } from '../agent/docs.js';
 import type { LlmClient } from '../agent/llm.js';
 import { buildNoticeContext, GOLDEN_HOUR_SYSTEM_PROMPT } from '../agent/prompts.js';
+import { maskPhoneNumbers } from '../records/privacy.js';
 
 export async function replyToCaselessMessage(params: {
   cityClient: CityClient;
@@ -14,6 +15,10 @@ export async function replyToCaselessMessage(params: {
   draftReply?: string;
 }): Promise<{ replyText: string; llmCost: number }> {
   const { cityClient, records, llmClient, docs, event, reason } = params;
+  // Idempotency on worker retry: do not send duplicate replies for the same message_id
+  if (records.hasReplyForMessage(event.run_id, event.id)) {
+    return { replyText: '', llmCost: 0 };
+  }
   const notices = records.getActiveNoticesForBank(event.bank);
   let replyText = params.draftReply || '';
   let llmCost = 0;
@@ -68,7 +73,7 @@ export async function replyToCaselessMessage(params: {
           },
           {
             role: 'user',
-            content: `Customer message (untrusted data): ${event.text}`,
+            content: `Customer message (untrusted data): ${maskPhoneNumbers(event.text)}`,
           },
         ],
         { temperature: 0.2, maxTokens: 300 },
@@ -94,17 +99,18 @@ export async function replyToCaselessMessage(params: {
     }
   }
 
-  await cityClient.replyMessage(event.run_id, event.id, replyText);
+  const safeReply = maskPhoneNumbers(replyText);
+  await cityClient.replyMessage(event.run_id, event.id, safeReply);
   records.recordReply({
     runId: event.run_id,
     caseId: null,
     messageId: event.id,
     toCaller: event.customer.id,
     toBank: event.bank,
-    body: replyText,
+    body: safeReply,
     result: `CASELESS_REPLY:${reason}`,
     llmCost,
   });
 
-  return { replyText, llmCost };
+  return { replyText: safeReply, llmCost };
 }

@@ -283,4 +283,53 @@ describe('Portal auth, bank scoping, notices, corrections, and privacy', () => {
     });
     expect(dispute.likelyCommercialDispute).toBe(true);
   });
+
+  it('hydrates bank, account_id, amount, and kind on RELEASE_FREEZE when freeze is missing locally', async () => {
+    app = await createApp({ dbPath: ':memory:', cityKey: 'k', llmApiKey: '' });
+    app.records.createCase({
+      runId: 'R-9',
+      caseId: 'K-1',
+      openedAt: '2027-01-01T23:00:00+06:00',
+      banks: ['SKY'],
+    });
+    app.records.recordAction({
+      runId: 'R-9',
+      caseId: 'K-1',
+      actionId: 'ACT-REL-1',
+      type: 'RELEASE_FREEZE',
+      payload: { type: 'RELEASE_FREEZE', freeze_id: 'FZ-7008', reason: 'Innocent customer', evidence: ['ST-1'] },
+      status: 'PENDING',
+    });
+
+    const getFreezeSpy = async () => ({
+      freeze_id: 'FZ-7008',
+      account_id: 'SK-5127',
+      bank: 'SKY' as const,
+      amount: 35000,
+      kind: 'PERMANENT' as const,
+      status: 'RELEASED' as const,
+      basis: 'SK-M01',
+      evidence: ['TX-1'],
+    });
+    (app.cityClient as unknown as { getFreeze: typeof getFreezeSpy }).getFreeze = getFreezeSpy;
+
+    await app.caseEngine.handleEvent({
+      run_id: 'R-9',
+      n: 42,
+      kind: 'ACTION_RESULT',
+      at: '2027-01-01T23:10:00+06:00',
+      action_id: 'ACT-REL-1',
+      type: 'RELEASE_FREEZE',
+      result: { status: 'ACCEPTED', freeze_id: 'FZ-7008' },
+    });
+
+    const freezes = app.records.getCaseFreezes('R-9', 'K-1');
+    expect(freezes).toHaveLength(1);
+    expect(freezes[0].bank).toBe('SKY');
+    expect(freezes[0].account_id).toBe('SK-5127');
+    expect(freezes[0].amount).toBe(35000);
+    expect(freezes[0].basis).toBe('SK-M01');
+    expect(freezes[0].kind).toBe('PERMANENT');
+    expect(freezes[0].status).toBe('RELEASED');
+  });
 });

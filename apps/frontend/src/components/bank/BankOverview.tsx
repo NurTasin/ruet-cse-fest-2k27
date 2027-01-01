@@ -53,6 +53,11 @@ export function BankOverview({
   const crossBankCases = cases.filter((c) => c.is_cross_bank);
   const linkedCases = cases.filter((c) => c.linked_case_ids.length > 0);
   const closedCases = cases.filter((c) => c.status === 'CLOSED');
+  const outcomeCounts = new Map<string, number>();
+  for (const c of closedCases) {
+    if (c.outcome) outcomeCounts.set(c.outcome, (outcomeCounts.get(c.outcome) ?? 0) + 1);
+  }
+  const outcomeEntries = [...outcomeCounts.entries()].sort((a, b) => b[1] - a[1]);
 
   const frozenValue = activeFreezes.reduce((s, f) => s + Number(f.amount || 0), 0);
   const totalFreezeValue = Math.max(
@@ -80,6 +85,46 @@ export function BankOverview({
 
   return (
     <div className="space-y-5">
+      {(reviewFreezes.length > 0 || unsureCases.length > 0 || linkedCases.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/75 px-4 py-2.5 text-[12px] text-amber-950">
+          <AppIcon name="danger" className="h-4 w-4 shrink-0 text-amber-600" />
+          <span className="font-semibold">Attention</span>
+          {reviewFreezes.length > 0 && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('FREEZES')}
+              className="rounded-full bg-white px-2.5 py-0.5 font-semibold text-amber-900 shadow-xs hover:bg-amber-100"
+            >
+              {reviewFreezes.length} freeze{reviewFreezes.length === 1 ? '' : 's'} pending/review
+            </button>
+          )}
+          {unsureCases.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onSearchChange('UNSURE');
+                onNavigateTab('CASES');
+              }}
+              className="rounded-full bg-white px-2.5 py-0.5 font-semibold text-orange-800 shadow-xs hover:bg-orange-50"
+            >
+              {unsureCases.length} unsure case{unsureCases.length === 1 ? '' : 's'}
+            </button>
+          )}
+          {linkedCases.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                onSearchChange('LINKED');
+                onNavigateTab('CASES');
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-white px-2.5 py-0.5 font-semibold text-blue-800 shadow-xs hover:bg-blue-50"
+            >
+              <AppIcon name="link" className="h-3 w-3" />
+              {linkedCases.length} linked
+            </button>
+          )}
+        </div>
+      )}
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="min-w-0 lg:col-span-8">
           <HatchedColumnFunnel
@@ -167,6 +212,26 @@ export function BankOverview({
                 tone="blue"
               />
             </div>
+            {outcomeEntries.length > 0 && (
+              <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-black/[0.04] pt-4">
+                {outcomeEntries.map(([outcome, count]) => (
+                  <button
+                    key={outcome}
+                    type="button"
+                    onClick={() => {
+                      onSearchChange(outcome);
+                      onNavigateTab('CASES');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-800 transition-colors hover:border-slate-900 hover:bg-white"
+                  >
+                    <span>{outcome.replace(/_/g, ' ')}</span>
+                    <span className="rounded-full bg-[#0F172A] px-1.5 py-0.5 font-mono text-[10px] text-white tabular-nums">
+                      {count}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </section>
 
           <section className="bento-card p-6">

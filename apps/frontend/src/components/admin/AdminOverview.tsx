@@ -25,7 +25,7 @@ interface Props {
   runScoped?: boolean;
   exploreQuery: string;
   onExploreQueryChange: (val: string) => void;
-  onNavigateTab: (tab: 'BANKS' | 'ACTIVITY' | 'COSTS', filterFailure?: boolean) => void;
+  onNavigateTab: (tab: 'BANKS' | 'ACTIVITY' | 'COSTS', filterFailure?: boolean, caseQuery?: string) => void;
 }
 
 export function AdminOverview({
@@ -66,7 +66,7 @@ export function AdminOverview({
   };
 
   const matrixCells: MatrixCell[] = cases.slice(0, 21).map((c) => ({
-    id: c.id,
+    id: c.case_id,
     label: `${c.run_id}/${c.case_id} · ${c.outcome ?? c.status}`,
     state:
       c.outcome === 'REJECTED' || c.outcome === 'LOST' || c.outcome === 'RELEASE_REFUSED'
@@ -75,6 +75,12 @@ export function AdminOverview({
           ? 'done'
           : 'active',
   }));
+
+  const outcomeCounts = new Map<string, number>();
+  for (const c of closedCases) {
+    if (c.outcome) outcomeCounts.set(c.outcome, (outcomeCounts.get(c.outcome) ?? 0) + 1);
+  }
+  const outcomeEntries = [...outcomeCounts.entries()].sort((a, b) => b[1] - a[1]);
 
   const eventCountTotal = runScoped
     ? events.length
@@ -270,12 +276,45 @@ export function AdminOverview({
         </div>
       </div>
 
-      <CheckMatrixCard
-        title="Case Matrix"
-        count={`${closedCases.length}/${cases.length}`}
-        cells={matrixCells}
-        onCellClick={() => onNavigateTab('ACTIVITY', false)}
-      />
+      <div className="grid gap-5 lg:grid-cols-12">
+        <div className="min-w-0 lg:col-span-7">
+          <CheckMatrixCard
+            title="Case Matrix"
+            count={`${closedCases.length}/${cases.length}`}
+            cells={matrixCells}
+            onCellClick={(caseId) => onNavigateTab('ACTIVITY', false, caseId)}
+          />
+        </div>
+        <section className="bento-card flex min-w-0 flex-col justify-between p-6 lg:col-span-5">
+          <div className="mb-3 flex items-center justify-between">
+            <h3 className="text-[15px] font-semibold tracking-[-0.015em] text-slate-900">
+              Outcomes
+            </h3>
+            <span className="font-mono text-[11px] font-semibold text-slate-600 tabular-nums">
+              {closedCases.length} closed
+            </span>
+          </div>
+          {outcomeEntries.length === 0 ? (
+            <p className="py-4 text-[12px] text-slate-500">No closed cases yet</p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {outcomeEntries.map(([outcome, count]) => (
+                <button
+                  key={outcome}
+                  type="button"
+                  onClick={() => onNavigateTab('ACTIVITY', false, outcome)}
+                  className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-800 transition-colors hover:border-slate-900 hover:bg-white"
+                >
+                  <span>{outcome.replace(/_/g, ' ')}</span>
+                  <span className="rounded-full bg-[#0F172A] px-1.5 py-0.5 font-mono text-[10px] text-white tabular-nums">
+                    {count}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }

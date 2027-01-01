@@ -129,13 +129,13 @@ export function extractRuleMetadata(doc: BankDocument, bodyText: string): {
   let maxAmountWithoutPoliceReport: number | null = null;
 
   const escMatch =
-    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:approv|escalat|অনুমোদন)/i) ??
+    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt|৳)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:approv|escalat|অনুমোদন)/i) ??
     text.match(/([0-9,]{4,9})\s*(?:টাকার?|টাকা)?\s*(?:বেশি|উপরে|ঊর্ধ্বে)[^\n।.]{0,60}(?:অনুমোদন|approv|escalat)/i);
   if (escMatch) {
     maxAmountWithoutEscalation = Number(escMatch[1].replace(/,/g, ''));
   }
   const policeMatch =
-    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:police|gd|fir|পুলিশ)/i) ??
+    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt|৳)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:police|gd|fir|পুলিশ)/i) ??
     text.match(/([0-9,]{4,9})\s*(?:টাকার?|টাকা)?\s*(?:বেশি|উপরে|ঊর্ধ্বে)[^\n।.]{0,60}(?:পুলিশ|জিডি|police|gd|fir)/i);
   if (policeMatch) {
     maxAmountWithoutPoliceReport = Number(policeMatch[1].replace(/,/g, ''));
@@ -269,6 +269,14 @@ export class DocumentService {
             base.body_text,
             base.file_url,
           );
+      } else {
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO documents
+             (doc_id, run_id, issuer, bank, title, issued, effective, replaces, withdrawn_at, format, topic, freeze_requirements_json, evidence_required_json, body_text, file_url)
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 'TEXT', 'FREEZE_RULE', '{}', '[]', NULL, NULL)`,
+          )
+          .run(event.withdrawn, runId, event.bank, inferBank(event.bank), event.withdrawn, now);
       }
     }
 
@@ -383,17 +391,18 @@ export class DocumentService {
         ...(channelNote ? { channelNote } : {}),
       });
       docMeta.set(doc.doc_id, {
-        effective: doc.effective || '',
+        effective: doc.effective || doc.issued || '',
         isCircular: /-C\d+/i.test(doc.doc_id),
       });
     }
 
-    // CN-01 Sec 3: Circulars (-C) before Manuals (-M), then later effective date, then docId descending
+    // CN-01 Sec 3: Circulars (-C) before Manuals (-M), then later effective/issued date, then docId descending
     return rules.sort((a, b) => {
       const am = docMeta.get(a.docId)!;
       const bm = docMeta.get(b.docId)!;
       if (am.isCircular !== bm.isCircular) return am.isCircular ? -1 : 1;
-      if (am.effective !== bm.effective) return bm.effective.localeCompare(am.effective);
+      const effCmp = bm.effective.localeCompare(am.effective);
+      if (effCmp !== 0) return effCmp;
       return b.docId.localeCompare(a.docId);
     });
   }
