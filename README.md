@@ -2,6 +2,8 @@
 
 Cross-bank AI fraud response SaaS built for Byte City's five banks (`BCB`, `DOEL`, `NEON`, `OHB`, `SKY`).
 
+- **What We Built (Simple Guide):** [docs/WHAT_WE_BUILT.md](docs/WHAT_WE_BUILT.md)
+- **Judging & Submission Checklist:** [docs/JUDGING_AND_SUBMISSION.md](docs/JUDGING_AND_SUBMISSION.md)
 - **Architecture & Diagrams:** [docs/ARCHITECTURE_DIAGRAMS.md](docs/ARCHITECTURE_DIAGRAMS.md)
 - **Rulebook:** [docs/Problem-Statement.md](docs/Problem-Statement.md)
 - **City API Notes:** [docs/CITY_API_NOTES.md](docs/CITY_API_NOTES.md)
