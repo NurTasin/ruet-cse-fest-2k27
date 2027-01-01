@@ -447,4 +447,160 @@ describe('Run 5 regression fixes', () => {
     expect(actions).toHaveLength(1);
     expect(actions[0].action_id).toBe('A-99');
   });
+
+  it('blocks LIST_REQUESTS polling and premature closeCase while REQUEST_FREEZE is PENDING, and skips CLOSED cases', async () => {
+    const capturedToolResponses: string[] = [];
+    let llmCalls = 0;
+
+    mockServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if ((req.url ?? '').includes('/chat/completions')) {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            messages: Array<{ role: string; content: string }>;
+          };
+          for (const m of body.messages) {
+            if (m.role === 'tool') capturedToolResponses.push(m.content);
+          }
+          llmCalls += 1;
+
+          if (llmCalls === 1) {
+            // Try polling listRequests AND closing case while REQUEST_FREEZE is PENDING
+            res.end(
+              JSON.stringify({
+                model: 'test-model',
+                choices: [
+                  {
+                    finish_reason: 'tool_calls',
+                    message: {
+                      content: 'Checking and closing early',
+                      tool_calls: [
+                        { id: 't1', type: 'function', function: { name: 'listRequests', arguments: '{}' } },
+                        {
+                          id: 't2',
+                          type: 'function',
+                          function: {
+                            name: 'closeCase',
+                            arguments: JSON.stringify({
+                              outcome: 'PARTIAL',
+                              message_to_caller: 'closing early',
+                              report_to_bank: 'closing early',
+                              evidence: [],
+                            }),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              }),
+            );
+            return;
+          }
+
+          res.end(
+            JSON.stringify({
+              model: 'test-model',
+              choices: [{ finish_reason: 'stop', message: { content: 'Waiting for action result.', tool_calls: [] } }],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            }),
+          );
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((r) => mockServer!.listen(0, '127.0.0.1', () => r()));
+    const { port } = mockServer.address() as { port: number };
+
+    app = await createApp({
+      dbPath: ':memory:',
+      cityUrl: `http://127.0.0.1:${port}`,
+      cityKey: 'k',
+      llmApiKey: 'test-key',
+      llmBaseUrl: `http://127.0.0.1:${port}`,
+      llmModel: 'test-model',
+    });
+
+    app.records.createCase({
+      runId: 'R-1',
+      caseId: 'K-1',
+      openedAt: '2027-01-01T23:00:00+06:00',
+      banks: ['SKY'],
+    });
+    app.records.recordAction({
+      runId: 'R-1',
+      caseId: 'K-1',
+      actionId: 'A-8',
+      type: 'REQUEST_FREEZE',
+      payload: { type: 'REQUEST_FREEZE', account_id: 'SK-5127', amount: 35000, basis: 'SK-M01', evidence: [] },
+      status: 'PENDING',
+    });
+    app.records.recordAction({
+      runId: 'R-1',
+      caseId: 'K-1',
+      actionId: 'A-3',
+      type: 'WATCH_ACCOUNT',
+      payload: { type: 'WATCH_ACCOUNT', account_id: 'SK-5127', minutes: 20 },
+      status: 'PENDING',
+    });
+
+    // WATCH_ACCOUNT result arriving while REQUEST_FREEZE is PENDING must NOT wake LLM
+    await app.caseEngine.handleEvent({
+      run_id: 'R-1',
+      n: 10,
+      kind: 'ACTION_RESULT',
+      at: '2027-01-01T23:05:00+06:00',
+      action_id: 'A-3',
+      result: { account_id: 'SK-5127', ends_at: '2027-01-01T23:25:00+06:00' },
+    });
+    expect(llmCalls).toBe(0);
+
+    // Non-timeout ACTION_RESULT (e.g. ASK_CALLER) wakes LLM; both LIST_REQUESTS and premature closeCase are blocked
+    app.records.recordAction({
+      runId: 'R-1',
+      caseId: 'K-1',
+      actionId: 'A-1',
+      type: 'ASK_CALLER',
+      payload: { type: 'ASK_CALLER', info: 'HOW_IT_HAPPENED' },
+      status: 'PENDING',
+    });
+    await app.caseEngine.handleEvent({
+      run_id: 'R-1',
+      n: 11,
+      kind: 'ACTION_RESULT',
+      at: '2027-01-01T23:08:00+06:00',
+      action_id: 'A-1',
+      result: { status: 'AVAILABLE', evidence_id: 'ST-1', text: 'phishing link' },
+    });
+
+    expect(capturedToolResponses.some((t) => t.includes('LIST_REQUESTS_BLOCKED'))).toBe(true);
+    expect(capturedToolResponses.some((t) => t.includes('CLOSE_BLOCKED_PENDING_ACTION'))).toBe(true);
+    expect(app.records.getCase('R-1', 'K-1')?.status).not.toBe('CLOSED');
+
+    // Now mark case CLOSED with no UNDER_REVIEW freezes; subsequent event must NOT call LLM
+    const callsBeforeClose = llmCalls;
+    app.records.closeCase('R-1', 'K-1', 'RECOVERED', '2027-01-01T23:20:00+06:00');
+    app.records.recordAction({
+      runId: 'R-1',
+      caseId: 'K-1',
+      actionId: 'A-99',
+      type: 'ASK_CALLER',
+      payload: { type: 'ASK_CALLER', info: 'POLICE_REPORT' },
+      status: 'PENDING',
+    });
+    await app.caseEngine.handleEvent({
+      run_id: 'R-1',
+      n: 12,
+      kind: 'ACTION_RESULT',
+      at: '2027-01-01T23:22:00+06:00',
+      action_id: 'A-99',
+      result: { status: 'NONE' },
+    });
+    expect(llmCalls).toBe(callsBeforeClose);
+  });
 });

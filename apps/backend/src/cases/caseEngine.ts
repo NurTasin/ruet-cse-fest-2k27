@@ -417,6 +417,28 @@ export class CaseEngine {
       }
     }
 
+    // Skip waking the LLM on non-actionable WATCH_ACCOUNT / LIST_REQUESTS results when other actions are still pending
+    if (actionType === 'LIST_REQUESTS') {
+      const caseActions = records.getCaseActions(event.run_id, caseId);
+      const timedOutRows = caseActions.filter((a) => Number(a.timed_out) === 1 && Number(a.reconciled) === 0);
+      for (const row of timedOutRows) {
+        records.markActionReconciled(Number(row.id), 'RECONCILED');
+      }
+      const otherPending = caseActions.some((a) => a.status === 'PENDING' && a.action_id !== event.action_id);
+      if (timedOutRows.length === 0 && otherPending) {
+        return;
+      }
+    }
+
+    if (actionType === 'WATCH_ACCOUNT') {
+      const otherPending = records
+        .getCaseActions(event.run_id, caseId)
+        .some((a) => a.status === 'PENDING' && a.action_id !== event.action_id);
+      if (otherPending) {
+        return;
+      }
+    }
+
     // Resume agent loop for this case
     await this.withCaseLock(event.run_id, caseId, async () => {
       const caseRow = records.getCase(event.run_id, caseId);
@@ -621,6 +643,12 @@ export class CaseEngine {
 
     const evidence = records.getCaseEvidence(runId, caseId);
     const freezes = records.getCaseFreezes(runId, caseId);
+
+    // Do not run LLM turns on already-CLOSED cases unless a freeze is UNDER_REVIEW (RULE_CHANGE)
+    if (caseRow.status === 'CLOSED' && !freezes.some((f) => f.status === 'UNDER_REVIEW')) {
+      return;
+    }
+
     const caseMessages = records.getCaseMessages(runId, caseId);
     const caseActions = records.getCaseActions(runId, caseId);
     const allSteps = records.getCaseSteps(runId, caseId);
@@ -792,6 +820,53 @@ export class CaseEngine {
 
         if (READ_ONLY_TOOLS.has(tc.function.name)) {
           seenReadCalls.add(canonicalKey);
+        }
+
+        // Guard 1: Block LIST_REQUESTS polling unless there is an unreconciled BANK_TIMEOUT action
+        const isListRequestsCall =
+          tc.function.name === 'listRequests' ||
+          (tc.function.name === 'action' && String(parsedArgs.type) === 'LIST_REQUESTS');
+        if (isListRequestsCall) {
+          const hasUnreconciledTimeout = records
+            .getCaseActions(runId, caseId)
+            .some((a) => Number(a.timed_out) === 1 && Number(a.reconciled) === 0);
+          if (!hasUnreconciledTimeout) {
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.function.name,
+              content: JSON.stringify({
+                notice: 'LIST_REQUESTS_BLOCKED',
+                message:
+                  'No BANK_TIMEOUT to reconcile. Do NOT poll LIST_REQUESTS while actions are pending — simply finish this turn without calling more tools and wait for the pending ACTION_RESULT event to arrive.',
+              }),
+            });
+            continue;
+          }
+        }
+
+        // Guard 2: Block premature closeCase while freeze/escalation actions are still PENDING
+        if (tc.function.name === 'closeCase') {
+          const pendingCritical = records
+            .getCaseActions(runId, caseId)
+            .some(
+              (a) =>
+                a.status === 'PENDING' &&
+                ['REQUEST_FREEZE', 'CONFIRM_FREEZE', 'RELEASE_FREEZE', 'ESCALATE'].includes(String(a.type)),
+            );
+          if (pendingCritical) {
+            messages.push({
+              role: 'tool',
+              tool_call_id: tc.id,
+              name: tc.function.name,
+              content: JSON.stringify({
+                notice: 'CLOSE_BLOCKED_PENDING_ACTION',
+                message:
+                  'A freeze/escalation action is still PENDING. Do NOT close the case yet — finish this turn and wait for its ACTION_RESULT so you close with the accurate final outcome.',
+              }),
+            });
+            continue;
+          }
         }
 
         const toolRes = await executeAgentTool(
