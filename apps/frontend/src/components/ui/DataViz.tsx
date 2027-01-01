@@ -535,18 +535,18 @@ interface IridescentInsightCardProps {
 
 export function IridescentInsightCard({
   slides,
-  intervalMs = 4500,
+  intervalMs = 3800,
 }: IridescentInsightCardProps) {
   const [idx, setIdx] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const [hovered, setHovered] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const pointerStartX = useRef<number | null>(null);
+  const wheelLockRef = useRef(0);
 
   const safeSlides =
     slides.length > 0 ? slides : [{ badge: 'Metrics', headline: '—', title: 'No data' }];
   const activeIdx = idx % safeSlides.length;
-  const current = safeSlides[activeIdx];
-  const canAutoSlide = safeSlides.length > 1 && !paused && !reducedMotion;
+  const isPlaying = safeSlides.length > 1 && !hovered;
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -557,14 +557,14 @@ export function IridescentInsightCard({
   }, []);
 
   useEffect(() => {
-    if (!canAutoSlide) return;
+    if (!isPlaying) return;
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
         setIdx((n) => (n + 1) % safeSlides.length);
       }
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [canAutoSlide, intervalMs, safeSlides.length, activeIdx]);
+  }, [isPlaying, intervalMs, safeSlides.length, activeIdx]);
 
   const goNext = () => setIdx((n) => (n + 1) % safeSlides.length);
   const goPrev = () => setIdx((n) => (n - 1 + safeSlides.length) % safeSlides.length);
@@ -576,19 +576,30 @@ export function IridescentInsightCard({
     if (pointerStartX.current === null || safeSlides.length < 2) return;
     const delta = e.clientX - pointerStartX.current;
     pointerStartX.current = null;
-    if (Math.abs(delta) < 36) return;
+    if (Math.abs(delta) < 32) return;
     if (delta < 0) goNext();
+    else goPrev();
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLElement>) => {
+    if (safeSlides.length < 2) return;
+    const absX = Math.abs(e.deltaX);
+    const absY = Math.abs(e.deltaY);
+    if (absX < 18 && absY < 28) return;
+    const now = Date.now();
+    if (now - wheelLockRef.current < 450) return;
+    wheelLockRef.current = now;
+    if ((absX >= absY ? e.deltaX : e.deltaY) > 0) goNext();
     else goPrev();
   };
 
   return (
     <section
-      onMouseEnter={() => setPaused(true)}
-      onMouseLeave={() => setPaused(false)}
-      onFocus={() => setPaused(true)}
-      onBlur={() => setPaused(false)}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       onPointerDown={handlePointerDown}
       onPointerUp={handlePointerUp}
+      onWheel={handleWheel}
       className="glass-insight relative flex min-h-[218px] select-none flex-col justify-between overflow-hidden rounded-[24px] p-6 text-white shadow-[0_16px_36px_-14px_rgba(11,27,59,0.55)]"
       aria-roledescription="carousel"
       aria-label="Key metrics"
@@ -599,32 +610,49 @@ export function IridescentInsightCard({
       />
 
       <div className="relative flex items-center justify-between">
-        <span
-          key={`b-${activeIdx}`}
-          className="insight-slide-in inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-slate-950/30 px-3 py-1 text-[11px] font-semibold backdrop-blur-sm"
-        >
-          <AppIcon name="bolt" className="h-3.5 w-3.5 text-amber-300" />
-          {current.badge}
-        </span>
+        <div className="min-w-0 flex-1 overflow-hidden">
+          <div
+            className={`flex ${reducedMotion ? '' : 'transition-transform duration-500 ease-out'}`}
+            style={{ transform: `translateX(-${activeIdx * 100}%)` }}
+          >
+            {safeSlides.map((slide, i) => (
+              <div key={i} className="w-full shrink-0">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-slate-950/30 px-3 py-1 text-[11px] font-semibold backdrop-blur-sm">
+                  <AppIcon name="bolt" className="h-3.5 w-3.5 text-amber-300" />
+                  {slide.badge}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
         {safeSlides.length > 1 && (
           <button
             type="button"
             aria-label="Next insight"
             onClick={goNext}
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/40 bg-slate-950/35 text-white backdrop-blur-sm transition-colors hover:bg-slate-950/55"
+            className="ml-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/40 bg-slate-950/35 text-white backdrop-blur-sm transition-colors hover:bg-slate-950/55"
           >
             <AppIcon name="arrowRight" className="h-3.5 w-3.5" />
           </button>
         )}
       </div>
 
-      <div key={`c-${activeIdx}`} className="insight-slide-in relative my-4">
-        <div className="text-[48px] font-semibold leading-none tracking-[-0.04em] text-white tabular-nums">
-          {current.headline}
+      <div className="relative my-4 overflow-hidden">
+        <div
+          className={`flex ${reducedMotion ? '' : 'transition-transform duration-500 ease-out'}`}
+          style={{ transform: `translateX(-${activeIdx * 100}%)` }}
+        >
+          {safeSlides.map((slide, i) => (
+            <div key={i} className="w-full shrink-0 pr-2">
+              <div className="text-[48px] font-semibold leading-none tracking-[-0.04em] text-white tabular-nums">
+                {slide.headline}
+              </div>
+              <h3 className="mt-2.5 text-[14px] font-medium leading-snug text-slate-100">
+                {slide.title}
+              </h3>
+            </div>
+          ))}
         </div>
-        <h3 className="mt-2.5 text-[14px] font-medium leading-snug text-slate-100">
-          {current.title}
-        </h3>
       </div>
 
       <div className="relative flex gap-2">
@@ -641,9 +669,9 @@ export function IridescentInsightCard({
             >
               {isActive && (
                 <span
-                  key={`p-${activeIdx}-${paused ? 'paused' : 'run'}`}
+                  key={`p-${activeIdx}-${hovered ? 'paused' : 'run'}`}
                   className={`block h-full w-full rounded-full bg-white ${
-                    canAutoSlide ? 'insight-progress-fill' : ''
+                    isPlaying && !reducedMotion ? 'insight-progress-fill' : ''
                   }`}
                   style={{ '--insight-duration': `${intervalMs}ms` } as CSSProperties}
                 />
