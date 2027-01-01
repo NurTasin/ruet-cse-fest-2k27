@@ -508,6 +508,13 @@ export class RecordsService {
       .all(runId, caseId) as Array<Record<string, unknown>>;
   }
 
+  getActionById(runId: string, actionId: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(`SELECT * FROM actions WHERE run_id = ? AND action_id = ? LIMIT 1`)
+      .get(runId, actionId) as Record<string, unknown> | undefined;
+    return row ?? null;
+  }
+
   getPendingActions(runId: string): Array<Record<string, unknown>> {
     return this.db
       .prepare(`SELECT * FROM actions WHERE run_id = ? AND status = 'PENDING'`)
@@ -555,14 +562,24 @@ export class RecordsService {
         return;
       }
 
-      // Deduplicate: promote the matching pending STARTING row (freeze_id IS NULL) in place
-      const pending = this.db
-        .prepare(
-          `SELECT id FROM freezes
-           WHERE run_id = ? AND case_id = ? AND account_id = ? AND status = 'STARTING' AND freeze_id IS NULL
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get(input.runId, input.caseId, input.accountId) as { id: number } | undefined;
+      // Deduplicate: promote the matching pending STARTING row (freeze_id IS NULL) in place, preferring exact amount match
+      const pending =
+        (input.amount > 0
+          ? (this.db
+              .prepare(
+                `SELECT id FROM freezes
+                 WHERE run_id = ? AND case_id = ? AND account_id = ? AND amount = ? AND status = 'STARTING' AND freeze_id IS NULL
+                 ORDER BY id ASC LIMIT 1`,
+              )
+              .get(input.runId, input.caseId, input.accountId, input.amount) as { id: number } | undefined)
+          : undefined) ??
+        (this.db
+          .prepare(
+            `SELECT id FROM freezes
+             WHERE run_id = ? AND case_id = ? AND account_id = ? AND status = 'STARTING' AND freeze_id IS NULL
+             ORDER BY id DESC LIMIT 1`,
+          )
+          .get(input.runId, input.caseId, input.accountId) as { id: number } | undefined);
 
       if (pending) {
         this.db
@@ -599,13 +616,23 @@ export class RecordsService {
 
     // If a REQUEST_FREEZE was rejected without a freeze_id, update the pending STARTING row in place
     if (!input.freezeId && input.status === 'REJECTED') {
-      const pending = this.db
-        .prepare(
-          `SELECT id FROM freezes
-           WHERE run_id = ? AND case_id = ? AND account_id = ? AND status = 'STARTING' AND freeze_id IS NULL
-           ORDER BY id DESC LIMIT 1`,
-        )
-        .get(input.runId, input.caseId, input.accountId) as { id: number } | undefined;
+      const pending =
+        (input.amount > 0
+          ? (this.db
+              .prepare(
+                `SELECT id FROM freezes
+                 WHERE run_id = ? AND case_id = ? AND account_id = ? AND amount = ? AND status = 'STARTING' AND freeze_id IS NULL
+                 ORDER BY id ASC LIMIT 1`,
+              )
+              .get(input.runId, input.caseId, input.accountId, input.amount) as { id: number } | undefined)
+          : undefined) ??
+        (this.db
+          .prepare(
+            `SELECT id FROM freezes
+             WHERE run_id = ? AND case_id = ? AND account_id = ? AND status = 'STARTING' AND freeze_id IS NULL
+             ORDER BY id DESC LIMIT 1`,
+          )
+          .get(input.runId, input.caseId, input.accountId) as { id: number } | undefined);
 
       if (pending) {
         this.db
@@ -720,6 +747,13 @@ export class RecordsService {
   }
 
   // --- Replies ---
+
+  hasReplyForMessage(runId: string, messageId: string): boolean {
+    const row = this.db
+      .prepare(`SELECT 1 FROM replies WHERE run_id = ? AND message_id = ? LIMIT 1`)
+      .get(runId, messageId);
+    return Boolean(row);
+  }
 
   recordReply(params: {
     runId: string;

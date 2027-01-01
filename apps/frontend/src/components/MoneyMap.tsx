@@ -112,15 +112,18 @@ export function MoneyMap({ data, selectedRef, onSelectRef }: Props) {
       return false;
     });
 
-    // Prioritize direct VICTIM<->SUSPECT and latest-date hops so large historical CASH transfers never crowd out the theft hop
+    // Prioritize direct VICTIM<->SUSPECT, frozen-node edges, and latest-date hops so large historical CASH transfers never crowd out the theft hop
     const priorityScore = (e: (typeof allEdges)[number]) => {
-      const fromR = nodeMap.get(e.from)?.role;
-      const toR = nodeMap.get(e.to)?.role;
+      const fromN = nodeMap.get(e.from);
+      const toN = nodeMap.get(e.to);
+      const fromR = fromN?.role;
+      const toR = toN?.role;
       const isDirectVS =
         (fromR === 'VICTIM' && toR === 'SUSPECT') || (fromR === 'SUSPECT' && toR === 'VICTIM');
+      const isFrozenEdge = (fromN?.frozenAmount ?? 0) > 0 || (toN?.frozenAmount ?? 0) > 0;
       const isVictimOut = fromR === 'VICTIM' && e.to !== 'CASH';
       const isLatest = latestDate && e.at.startsWith(latestDate);
-      return (isDirectVS ? 1000 : 0) + (isVictimOut ? 500 : 0) + (isLatest ? 200 : 0);
+      return (isDirectVS ? 1000 : 0) + (isFrozenEdge ? 800 : 0) + (isVictimOut ? 500 : 0) + (isLatest ? 200 : 0);
     };
 
     if (coreEdges.length > 0) {

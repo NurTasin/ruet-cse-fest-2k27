@@ -115,6 +115,22 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
       caseConds.push(`status = ?`);
       casesParams.push(statusFilter);
     }
+    if (onlyFailures) {
+      caseConds.push(
+        `(outcome IN ('REJECTED', 'LOST', 'RELEASE_REFUSED')
+          OR uncertainty_notes IS NOT NULL
+          OR EXISTS (
+            SELECT 1 FROM freezes fx
+            WHERE fx.run_id = cases.run_id AND fx.case_id = cases.case_id AND fx.status IN ('REJECTED', 'LAPSED')
+          )
+          OR EXISTS (
+            SELECT 1 FROM case_steps sx
+            WHERE sx.run_id = cases.run_id AND sx.case_id = cases.case_id
+              AND (sx.kind IN ('TOOL_ERROR', 'LLM_ERROR', 'ERROR_TIMEOUT', 'FREEZE_LAPSED')
+                   OR sx.result IN ('ERROR', 'REJECTED', 'BANK_TIMEOUT', 'LAPSED'))
+          ))`,
+      );
+    }
     if (searchQ) {
       caseConds.push(`(case_id LIKE ? OR id LIKE ? OR outcome LIKE ?)`);
       casesParams.push(`%${searchQ}%`, `%${searchQ}%`, `%${searchQ}%`);

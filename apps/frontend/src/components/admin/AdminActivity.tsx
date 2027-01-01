@@ -900,7 +900,7 @@ export function AdminActivity({
             <div className="flex-1 space-y-5 overflow-y-auto thin-scroll">
               {selectedCase.uncertainty_notes && (
                 <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3 text-[12px] font-medium text-amber-950">
-                  {selectedCase.uncertainty_notes}
+                  <MaskedText text={selectedCase.uncertainty_notes} />
                 </div>
               )}
 

@@ -166,14 +166,23 @@ export async function executeAgentTool(
   try {
     switch (toolName) {
       case 'lookupTransfer': {
-        const ref = String(args.ref);
+        const ref = requireNonEmptyString(args.ref, 'ref');
         const tx = await cityClient.getTransfer(runId, ref);
         records.cacheTransfer(runId, tx);
         records.addEvidence(runId, caseId, tx.ref, 'TRACE', `${tx.from_account} -> ${tx.to_account} (${tx.amount} Tk)`);
         const addBanks = [tx.from_bank, tx.to_bank].filter(
           (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
         );
-        const addSuspects = tx.to_account && tx.to_account !== 'CASH' ? [tx.to_account] : [];
+        // Only tag tx.to_account as suspect when the transfer leaves a known victim/suspect account
+        // and the recipient is not one of the victim's own accounts (avoids marking salaries/employers/merchants wrongly).
+        const caseRow = records.getCase(runId, caseId);
+        const victims = new Set(JSON.parse(caseRow?.victim_accounts_json || '[]') as string[]);
+        const suspects = new Set(JSON.parse(caseRow?.suspect_accounts_json || '[]') as string[]);
+        const onTracedPath = victims.has(tx.from_account) || suspects.has(tx.from_account);
+        const addSuspects =
+          onTracedPath && tx.to_account && tx.to_account !== 'CASH' && !victims.has(tx.to_account)
+            ? [tx.to_account]
+            : [];
         records.updateCaseMeta(runId, caseId, { addBanks, addSuspectAccounts: addSuspects });
         records.addCaseStep({
           runId,
@@ -191,7 +200,7 @@ export async function executeAgentTool(
       }
 
       case 'lookupAccount': {
-        const accountId = String(args.account_id);
+        const accountId = requireNonEmptyString(args.account_id, 'account_id');
         const acct = await cityClient.getAccount(runId, accountId);
         records.addEvidence(runId, caseId, acct.account_id, 'ACCOUNT_CHECK', `Checked ${acct.account_id} (${acct.view})`);
         records.updateCaseMeta(runId, caseId, { addBanks: [acct.bank] });
@@ -212,7 +221,7 @@ export async function executeAgentTool(
       }
 
       case 'accountTransfers': {
-        const accountId = String(args.account_id);
+        const accountId = requireNonEmptyString(args.account_id, 'account_id');
         const res = await cityClient.getAccountTransfers(runId, accountId, {
           from: args.from ? String(args.from) : undefined,
           to: args.to ? String(args.to) : undefined,
@@ -276,7 +285,7 @@ export async function executeAgentTool(
       }
 
       case 'fetchDocument': {
-        const docId = String(args.doc_id);
+        const docId = requireNonEmptyString(args.doc_id, 'doc_id');
         const row = docs.getDocById(runId, docId);
         let text = row?.body_text ?? '';
         if (!text && row?.format === 'PDF') {
@@ -324,8 +333,8 @@ export async function executeAgentTool(
             idempotencyKey,
           });
 
-          if (actionType === 'REQUEST_FREEZE') {
-            const acct = String(args.account_id);
+          if (actionType === 'REQUEST_FREEZE' && actionPayload.type === 'REQUEST_FREEZE') {
+            const acct = actionPayload.account_id;
             const bank = inferBankFromAccount(acct);
             records.updateCaseMeta(runId, caseId, { addBanks: [bank], addSuspectAccounts: [acct] });
             records.upsertFreeze({
@@ -333,9 +342,9 @@ export async function executeAgentTool(
               caseId,
               bank,
               accountId: acct,
-              amount: Number(args.amount),
-              basis: String(args.basis ?? ''),
-              evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
+              amount: actionPayload.amount,
+              basis: actionPayload.basis,
+              evidence: actionPayload.evidence,
               status: 'STARTING',
             });
           }
@@ -435,24 +444,38 @@ export async function executeAgentTool(
   }
 }
 
+function requireNonEmptyString(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) {
+    throw new Error(`Invalid or missing required field "${field}".`);
+  }
+  return value.trim();
+}
+
 function buildActionPayload(actionType: string, args: Record<string, unknown>): ActionRequest {
   switch (actionType) {
     case 'WATCH_ACCOUNT':
       return {
         type: 'WATCH_ACCOUNT',
-        account_id: String(args.account_id),
-        minutes: Math.max(5, Math.min(30, Number(args.minutes ?? 20))),
+        account_id: requireNonEmptyString(args.account_id, 'account_id'),
+        minutes: Math.max(5, Math.min(30, Number.isFinite(Number(args.minutes)) ? Number(args.minutes) : 20)),
       };
-    case 'ASK_CALLER':
+    case 'ASK_CALLER': {
+      const info = requireNonEmptyString(args.info, 'info');
+      if (!(ASK_CALLER_VALUES as readonly string[]).includes(info)) {
+        throw new Error(`Invalid ASK_CALLER info "${info}". Must be one of: ${ASK_CALLER_VALUES.join(', ')}.`);
+      }
       return {
         type: 'ASK_CALLER',
-        info: String(args.info) as never,
-        ...(args.message_id ? { message_id: String(args.message_id) } : {}),
+        info: info as (typeof ASK_CALLER_VALUES)[number],
+        ...(typeof args.message_id === 'string' && args.message_id.trim()
+          ? { message_id: args.message_id.trim() }
+          : {}),
       };
+    }
     case 'SEND_CODE':
       return {
         type: 'SEND_CODE',
-        account_id: String(args.account_id),
+        account_id: requireNonEmptyString(args.account_id, 'account_id'),
       };
     case 'REQUEST_FREEZE': {
       const amount = Math.round(Number(args.amount));
@@ -461,25 +484,30 @@ function buildActionPayload(actionType: string, args: Record<string, unknown>): 
       }
       return {
         type: 'REQUEST_FREEZE',
-        account_id: String(args.account_id),
+        account_id: requireNonEmptyString(args.account_id, 'account_id'),
         amount,
-        basis: String(args.basis),
+        basis: requireNonEmptyString(args.basis, 'basis'),
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
-        ...(args.channel ? { channel: String(args.channel) } : {}),
+        ...(typeof args.channel === 'string' && args.channel.trim()
+          ? { channel: args.channel.trim() }
+          : {}),
       };
     }
     case 'CONFIRM_FREEZE':
       return {
         type: 'CONFIRM_FREEZE',
-        freeze_id: String(args.freeze_id),
-        basis: String(args.basis),
+        freeze_id: requireNonEmptyString(args.freeze_id, 'freeze_id'),
+        basis: requireNonEmptyString(args.basis, 'basis'),
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
       };
     case 'RELEASE_FREEZE':
       return {
         type: 'RELEASE_FREEZE',
-        freeze_id: String(args.freeze_id),
-        reason: String(args.reason ?? 'Verified innocent account'),
+        freeze_id: requireNonEmptyString(args.freeze_id, 'freeze_id'),
+        reason:
+          typeof args.reason === 'string' && args.reason.trim()
+            ? args.reason.trim()
+            : 'Verified innocent account',
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
       };
     case 'ESCALATE': {
@@ -489,14 +517,17 @@ function buildActionPayload(actionType: string, args: Record<string, unknown>): 
       }
       return {
         type: 'ESCALATE',
-        account_id: String(args.account_id),
+        account_id: requireNonEmptyString(args.account_id, 'account_id'),
         amount,
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
       };
     }
     case 'LIST_REQUESTS':
-    default:
       return { type: 'LIST_REQUESTS' };
+    default:
+      throw new Error(
+        `Invalid action type "${actionType}". Must be one of: WATCH_ACCOUNT, ASK_CALLER, SEND_CODE, REQUEST_FREEZE, CONFIRM_FREEZE, RELEASE_FREEZE, ESCALATE, LIST_REQUESTS.`,
+      );
   }
 }
 

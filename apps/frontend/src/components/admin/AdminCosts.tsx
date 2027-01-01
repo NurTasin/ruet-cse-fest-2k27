@@ -27,7 +27,7 @@ export function AdminCosts({ costs }: Props) {
 
   const bankTotals = new Map<string, number>();
   for (const c of costs.cases) {
-    const realBanks = c.banks.filter((b) => b !== 'CASH');
+    const realBanks = c.banks.filter((b) => b !== 'CASH' && b !== 'UNKNOWN');
     const share = realBanks.length > 0 ? c.llm_cost / realBanks.length : c.llm_cost;
     for (const b of realBanks) {
       bankTotals.set(b, (bankTotals.get(b) ?? 0) + share);

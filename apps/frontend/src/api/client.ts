@@ -313,6 +313,7 @@ export interface CaseDetailResponse {
       kind: string | null;
     }>;
     linked_case_ids: string[];
+    accessible_linked_case_ids?: string[];
   };
   steps: CaseStepItem[];
   freezes: AdminFreezeRow[];
