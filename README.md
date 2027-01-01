@@ -10,9 +10,7 @@ A cross-bank AI fraud response SaaS platform built for all five Byte City banks 
 
 | Document | Format | Purpose |
 | :--- | :---: | :--- |
-| [What We Built](docs/WHAT_WE_BUILT.md) | Markdown / [PDF](docs/WHAT_WE_BUILT.pdf) | Plain-English guide to backend, frontend, and optional features |
-| [Judging & Submission Guide](docs/JUDGING_AND_SUBMISSION.md) | Markdown / [PDF](docs/JUDGING_AND_SUBMISSION.pdf) | Round 1 & Top 10 rubrics, Form fields, and Q&A limits |
-| [Architecture Diagrams](docs/ARCHITECTURE_DIAGRAMS.md) | Mermaid | System flow, event lifecycle, and engineering tradeoffs |
+| [Architecture Diagrams](docs/ARCHITECTURE_DIAGRAMS.md) | Mermaid + [SVG](docs/architecture-overview.svg) | End-to-end system, sequence, state, ER, RBAC, and tradeoff diagrams |
 | [Problem Statement](docs/Problem-Statement.md) | Markdown / [PDF](docs/Problem-Statement.pdf) | Official hackathon rulebook |
 | [City API Notes](docs/CITY_API_NOTES.md) | Markdown | Byte City v1 API contracts and rate limits |
 
