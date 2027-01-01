@@ -1,0 +1,22 @@
+{
+  "name": "golden-hour-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Mission 02: Golden Hour — Cross-bank AI Fraud Response SaaS (RUET CSE Fest 2K27)",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build --workspace=@golden-hour/city-client && npm run build --workspace=@golden-hour/backend && npm run build --workspace=@golden-hour/frontend",
+    "typecheck": "npm run typecheck --workspace=@golden-hour/city-client && npm run typecheck --workspace=@golden-hour/backend && npm run typecheck --workspace=@golden-hour/frontend",
+    "test": "npm run test --workspace=@golden-hour/backend",
+    "dev:backend": "npm run dev --workspace=@golden-hour/backend",
+    "dev:frontend": "npm run dev --workspace=@golden-hour/frontend",
+    "index:docs": "npm run index:docs --workspace=@golden-hour/backend"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
