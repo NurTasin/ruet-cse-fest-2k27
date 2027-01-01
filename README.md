@@ -189,7 +189,17 @@ Built by **Team Starora** — separate Bank Officer and hidden Platform Admin po
   - Zero Admin links appear on `/login` or `/bank/*`. Unauthenticated requests to `/admin/*` redirect to `/login`.
   - Every `/api/admin/*` and `/api/bank/*` route enforces server-side RBAC (`requireAdmin` / `requireApprovedBank`).
 
-> **Security:** Rotate default seeded demo credentials (`admin1234`, `bcb1234`, `neon1234`) to event-only passwords in `apps/backend/.env` before submitting to judges.
+### Default Seeded Portal Credentials
+
+Seeded automatically on an empty database from `apps/backend/src/config.ts` and `apps/backend/src/db/seed.ts` (override Admin via `ADMIN_EMAIL` / `ADMIN_PASSWORD`; set `SEED_DEMO_BANKS=false` to skip demo bank accounts):
+
+| Role | Login Route | Email | Password | Notes |
+| :--- | :--- | :--- | :--- | :--- |
+| **Platform Admin** | `/ops/login` | `admin@goldenhour.local` | `admin1234` | Hidden route; overridden by `ADMIN_EMAIL` / `ADMIN_PASSWORD` in `apps/backend/.env` |
+| **Bank Officer (`BCB`)** | `/login` | `officer@bcb.local` | `bcb1234` | Approved by default (`Byte City Bank`) |
+| **Bank Officer (`NEON`)** | `/login` | `officer@neon.local` | `neon1234` | Approved by default (`Neon Bank`) |
+
+> **Security:** These are local/code defaults only. Rotate them to event-only passwords in `apps/backend/.env` (or the live database) for deployed judging, and share live passwords through the official submission form rather than committing them to Git.
 
 ---
 
