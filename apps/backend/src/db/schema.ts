@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS runs (
   banks_json TEXT NOT NULL DEFAULT '[]',
   seconds_per_minute REAL,
   started_at TEXT,
+  ends_at TEXT,
   ended_at TEXT,
   status TEXT NOT NULL DEFAULT 'JOINING',
   last_event_n INTEGER NOT NULL DEFAULT 0
