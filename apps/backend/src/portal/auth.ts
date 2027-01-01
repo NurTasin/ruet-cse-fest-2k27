@@ -126,6 +126,13 @@ function checkAuthRateLimit(request: FastifyRequest, reply: FastifyReply): boole
   if (process.env.NODE_ENV === 'test') return true;
   const ip = request.ip || 'unknown';
   const now = Date.now();
+  if (authAttemptsByIp.size > 500) {
+    for (const [key, tsList] of authAttemptsByIp.entries()) {
+      const kept = tsList.filter((t) => now - t < AUTH_RATE_WINDOW_MS);
+      if (kept.length === 0) authAttemptsByIp.delete(key);
+      else authAttemptsByIp.set(key, kept);
+    }
+  }
   const recent = (authAttemptsByIp.get(ip) ?? []).filter((t) => now - t < AUTH_RATE_WINDOW_MS);
   if (recent.length >= AUTH_RATE_MAX) {
     void reply.code(429).send({
@@ -262,6 +269,23 @@ export function registerAuthRoutes(
     const user = getSessionUser(db, request);
     if (!user) {
       return reply.code(401).send({ error: 'UNAUTHENTICATED', message: 'Not signed in' });
+    }
+    if (user.role === 'BANK') {
+      if (user.suspended) {
+        return reply.code(403).send({ error: 'ACCOUNT_SUSPENDED', message: 'Your account has been suspended' });
+      }
+      if (!user.approved_at) {
+        return reply.code(403).send({ error: 'PENDING_APPROVAL', message: 'Waiting for admin approval' });
+      }
+      const bank = db
+        .prepare(`SELECT approved, suspended FROM banks WHERE bank_id = ?`)
+        .get(user.bank_id) as { approved: number; suspended: number } | undefined;
+      if (!bank || bank.suspended) {
+        return reply.code(403).send({ error: 'BANK_SUSPENDED', message: `Bank ${user.bank_id} portal access is suspended` });
+      }
+      if (!bank.approved) {
+        return reply.code(403).send({ error: 'BANK_PENDING_APPROVAL', message: `Bank ${user.bank_id} is pending admin approval` });
+      }
     }
     return reply.send({
       user: {

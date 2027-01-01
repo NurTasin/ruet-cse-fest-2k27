@@ -15,10 +15,16 @@ interface Props {
 
 export function NoticesView({ bankId, notices, onAdd, onUpdate, onDelete }: Props) {
   const [newNotice, setNewNotice] = useState('');
+  const [search, setSearch] = useState('');
   const [adding, setAdding] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editingBody, setEditingBody] = useState('');
   const [busyId, setBusyId] = useState<number | null>(null);
+
+  const q = search.trim().toLowerCase();
+  const visibleNotices = q
+    ? notices.filter((n) => n.body.toLowerCase().includes(q))
+    : notices;
 
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
@@ -94,22 +100,40 @@ export function NoticesView({ bankId, notices, onAdd, onUpdate, onDelete }: Prop
 
       <div className="lg:col-span-7">
         <section className="bento-card p-6">
-          <div className="mb-4 flex items-center justify-between">
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-[16px] font-semibold text-[#111111]">
-              Active ({notices.length})
+              Active ({visibleNotices.length}/{notices.length})
             </h3>
-            <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
-              Live
-            </span>
+            <div className="flex items-center gap-2">
+              {notices.length > 0 && (
+                <div className="relative">
+                  <AppIcon
+                    name="search"
+                    className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-400"
+                  />
+                  <input
+                    type="search"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="Filter notices..."
+                    aria-label="Filter notices"
+                    className="w-40 rounded-full border border-slate-200 bg-[#F8F9FB] py-1 pl-8 pr-3 text-[12px] text-[#111111] placeholder:text-slate-400 focus:border-[#111111] focus:bg-white focus:outline-none"
+                  />
+                </div>
+              )}
+              <span className="rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700">
+                Live
+              </span>
+            </div>
           </div>
 
-          {notices.length === 0 ? (
+          {visibleNotices.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-slate-200 py-14 text-center text-[13px] text-slate-500">
-              No active notices
+              {notices.length === 0 ? 'No active notices' : 'No matching notices'}
             </div>
           ) : (
             <div className="space-y-3">
-              {notices.map((n) => (
+              {visibleNotices.map((n) => (
                 <article
                   key={n.id}
                   className="rounded-2xl border border-black/[0.05] bg-[#FAFBFD] p-4"

@@ -22,7 +22,7 @@ export class EventWorker {
   private readonly concurrency: number;
   private readonly maxAttempts: number;
   private readonly logger: NonNullable<EventWorkerOptions['logger']>;
-  private readonly activeRunQueues = new Set<string>();
+  private readonly retryTimers = new Set<NodeJS.Timeout>();
   private inFlightCount = 0;
   private stopped = false;
   private pollTimer: NodeJS.Timeout | null = null;
@@ -53,6 +53,10 @@ export class EventWorker {
       clearInterval(this.pollTimer);
       this.pollTimer = null;
     }
+    for (const timer of this.retryTimers) {
+      clearTimeout(timer);
+    }
+    this.retryTimers.clear();
   }
 
   get isAlive(): boolean {
@@ -145,10 +149,14 @@ export class EventWorker {
           'Event processing failed; will retry',
         );
         const backoffMs = Math.min(10_000, 1000 * 2 ** (row.attempts - 1));
-        setTimeout(() => {
+        const timer = setTimeout(() => {
+          this.retryTimers.delete(timer);
+          if (this.stopped) return;
           this.opts.eventStore.requeue(row.id);
           this.kick();
-        }, backoffMs).unref?.();
+        }, backoffMs);
+        timer.unref?.();
+        this.retryTimers.add(timer);
       } else {
         this.logger.error(
           { id: row.id, run_id: row.run_id, n: row.n, kind: row.kind, err: errMsg },
@@ -156,8 +164,6 @@ export class EventWorker {
         );
         this.opts.eventStore.markIgnored(row.id, `DEAD_LETTER: ${errMsg}`);
       }
-    } finally {
-      this.activeRunQueues.delete(row.run_id);
     }
   }
 }

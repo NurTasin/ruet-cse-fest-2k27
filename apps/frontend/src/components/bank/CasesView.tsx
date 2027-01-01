@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BankCaseListItem } from '@/api/client';
 import { downloadCsvFile, formatDateGroup, formatShortTime, formatUsd } from '@/lib/format';
 import { AppIcon } from '../ui/AppIcon';
@@ -27,7 +27,23 @@ const URGENCY_RANK: Record<string, number> = {
 
 export function CasesView({ bankId, cases, searchQuery, onSearchChange, onOpenCase }: Props) {
   const [filter, setFilter] = useState<QuickFilter>('ALL');
+  const [outcomeFilter, setOutcomeFilter] = useState('ALL');
   const [sortBy, setSortBy] = useState<SortKey>('NEWEST');
+  const searchRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    const onSlash = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing =
+        target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
+      if (e.key === '/' && !typing && !e.metaKey && !e.ctrlKey) {
+        e.preventDefault();
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', onSlash);
+    return () => window.removeEventListener('keydown', onSlash);
+  }, []);
 
   const q = searchQuery.trim().toLowerCase();
   const effectiveFilter: QuickFilter =
@@ -48,6 +64,13 @@ export function CasesView({ bankId, cases, searchQuery, onSearchChange, onOpenCa
       if (effectiveFilter === 'UNSURE' && !c.uncertainty_notes) return false;
       if (effectiveFilter === 'LINKED' && c.linked_case_ids.length === 0) return false;
       if (effectiveFilter === 'CLOSED' && c.status !== 'CLOSED') return false;
+      if (
+        outcomeFilter !== 'ALL' &&
+        (c.outcome ?? '').toUpperCase() !== outcomeFilter &&
+        c.status.toUpperCase() !== outcomeFilter
+      ) {
+        return false;
+      }
 
       if (!q || ['urgent', 'cross', 'unsure', 'linked'].includes(q)) return true;
       const haystack = [
@@ -118,15 +141,30 @@ export function CasesView({ bankId, cases, searchQuery, onSearchChange, onOpenCa
               className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500"
             />
             <input
+              ref={searchRef}
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
-              placeholder="Search"
+              placeholder="Search (/)"
               spellCheck={false}
               aria-label="Search cases"
               className="w-full rounded-full border border-slate-200 bg-slate-50 py-1.5 pl-8 pr-4 text-[12px] text-slate-900 placeholder:text-slate-500 focus:border-slate-900 focus:bg-white focus:outline-none"
             />
           </div>
+
+          <label className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-700">
+            <select
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value)}
+              aria-label="Filter cases by outcome"
+              className="bg-transparent font-semibold text-slate-950 focus:outline-none"
+            >
+              <option value="ALL">All outcomes</option>
+              {['OPEN', 'GATHERING', 'DECIDING', 'ACTED', 'RECOVERED', 'PARTIAL', 'LOST', 'REJECTED', 'RELEASED', 'RELEASE_REFUSED', 'DUPLICATE'].map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
+          </label>
 
           <label className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1.5 text-[12px] font-medium text-slate-700">
             <AppIcon name="sort" className="h-3.5 w-3.5 text-slate-500" />
@@ -141,6 +179,20 @@ export function CasesView({ bankId, cases, searchQuery, onSearchChange, onOpenCa
               <option value="COST">Cost</option>
             </select>
           </label>
+
+          {(filter !== 'ALL' || outcomeFilter !== 'ALL' || searchQuery.trim().length > 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilter('ALL');
+                setOutcomeFilter('ALL');
+                onSearchChange('');
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-3 py-1.5 text-[12px] font-semibold text-orange-800 hover:bg-orange-100"
+            >
+              <AppIcon name="close" className="h-3 w-3" /> Clear
+            </button>
+          )}
 
           <button
             type="button"

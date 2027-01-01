@@ -13,9 +13,9 @@ function redactForeignBankDetails(
   isCrossBank: boolean,
 ): string | null {
   if (!text || !isCrossBank) return text;
-  // Redact explicit balance figures tied to foreign-bank account IDs on cross-bank views
+  // Redact explicit balance/available figures tied to foreign-bank account IDs on cross-bank views
   return text.replace(
-    /\b((?:BC|DW|NB|OH|SK)-\d{3,})\b([^\n.]{0,45}?\bbalance[:\s]*(?:Tk\.?|BDT)?\s*)([0-9,]+(?:\.[0-9]+)?)/gi,
+    /\b((?:BC|DW|NB|OH|SK)-\d{3,})\b([^\n.]{0,50}?\b(?:bal(?:ance)?|available(?:\s+balance)?)\s*[:=]?\s*(?:Tk\.?|BDT|৳)?\s*)([0-9,]+(?:\.[0-9]+)?)/gi,
     (match, acctId: string, middle: string) => {
       if (inferBankFromAccount(acctId) === ownBank) return match;
       return `${acctId}${middle}[REDACTED_FOREIGN_BALANCE]`;
@@ -237,7 +237,22 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
       .all(runId, caseId, bankId);
     const evidence = db
       .prepare(`SELECT evidence_id, kind, summary FROM case_evidence WHERE run_id = ? AND case_id = ? ORDER BY id ASC`)
-      .all(runId, caseId);
+      .all(runId, caseId) as Array<{ evidence_id: string; kind: string; summary: string | null }>;
+
+    const linkedIds = JSON.parse(String(caseRow.linked_case_ids_json || '[]')) as string[];
+    const accessibleLinkedIds: string[] = [];
+    for (const lid of linkedIds) {
+      const target = lid.includes(':')
+        ? (db.prepare(`SELECT run_id, case_id, banks_json FROM cases WHERE id = ?`).get(lid) as
+            | { run_id: string; case_id: string; banks_json: string }
+            | undefined)
+        : (db.prepare(`SELECT run_id, case_id, banks_json FROM cases WHERE run_id = ? AND case_id = ?`).get(runId, lid) as
+            | { run_id: string; case_id: string; banks_json: string }
+            | undefined);
+      if (target && caseInvolvesBank(db, target.run_id, target.case_id, target.banks_json, bankId)) {
+        accessibleLinkedIds.push(lid);
+      }
+    }
 
     const moneyMap = buildMoneyMap(db, runId, caseRow, bankId);
 
@@ -249,7 +264,11 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
         status: caseRow.status,
         outcome: caseRow.outcome,
         urgency: caseRow.urgency,
-        uncertainty_notes: caseRow.uncertainty_notes,
+        uncertainty_notes: redactForeignBankDetails(
+          caseRow.uncertainty_notes ? maskPhoneNumbers(String(caseRow.uncertainty_notes)) : null,
+          bankId,
+          isCrossBank,
+        ),
         llm_cost: Number(Number(caseRow.llm_cost || 0).toFixed(6)),
         opened_at: caseRow.opened_at,
         closed_at: caseRow.closed_at,
@@ -267,7 +286,8 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
           status: f.status,
           kind: f.kind,
         })),
-        linked_case_ids: JSON.parse(String(caseRow.linked_case_ids_json || '[]')),
+        linked_case_ids: linkedIds,
+        accessible_linked_case_ids: accessibleLinkedIds,
       },
       steps: steps.map((s) => ({
         seq: s.seq,
@@ -278,12 +298,27 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
         result: s.result,
         document_ids: JSON.parse(String(s.document_ids_json || '[]')),
         evidence_ids: JSON.parse(String(s.evidence_ids_json || '[]')),
-        reasoning: redactForeignBankDetails(s.reasoning ? String(s.reasoning) : null, bankId, isCrossBank),
-        uncertainty: redactForeignBankDetails(s.uncertainty ? String(s.uncertainty) : null, bankId, isCrossBank),
+        reasoning: redactForeignBankDetails(
+          s.reasoning ? maskPhoneNumbers(String(s.reasoning)) : null,
+          bankId,
+          isCrossBank,
+        ),
+        uncertainty: redactForeignBankDetails(
+          s.uncertainty ? maskPhoneNumbers(String(s.uncertainty)) : null,
+          bankId,
+          isCrossBank,
+        ),
         llm_cost: Number(Number(s.llm_cost || 0).toFixed(6)),
       })),
       freezes: ownFreezes,
-      evidence,
+      evidence: evidence.map((ev) => ({
+        ...ev,
+        summary: redactForeignBankDetails(
+          ev.summary ? maskPhoneNumbers(ev.summary) : null,
+          bankId,
+          isCrossBank,
+        ),
+      })),
       corrections,
       money_map: moneyMap,
     };
@@ -320,6 +355,9 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
     if (!text) {
       return reply.code(400).send({ error: 'EMPTY_NOTICE', message: 'Notice text is required' });
     }
+    if (text.length > 2000) {
+      return reply.code(400).send({ error: 'NOTICE_TOO_LONG', message: 'Notice text must be 2000 characters or fewer' });
+    }
     const now = new Date().toISOString();
     const safeText = maskPhoneNumbers(text);
     const info = db
@@ -335,6 +373,9 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
     const text = (body.body ?? '').trim();
     if (!text) {
       return reply.code(400).send({ error: 'EMPTY_NOTICE', message: 'Notice text is required' });
+    }
+    if (text.length > 2000) {
+      return reply.code(400).send({ error: 'NOTICE_TOO_LONG', message: 'Notice text must be 2000 characters or fewer' });
     }
 
     const existing = db
@@ -377,6 +418,9 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
     const why = (body.why ?? '').trim();
     if (!why) {
       return reply.code(400).send({ error: 'REASON_REQUIRED', message: 'Please explain why the decision was wrong or needs review' });
+    }
+    if (why.length > 2000) {
+      return reply.code(400).send({ error: 'REASON_TOO_LONG', message: 'Correction reason must be 2000 characters or fewer' });
     }
 
     let caseRow: Record<string, unknown> | undefined;

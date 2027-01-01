@@ -3,6 +3,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, apiFetch, type PortalUser } from '@/api/client';
 import { AppIcon } from './ui/AppIcon';
+import { BankLogo } from './ui/BankLogo';
 import { BrandMark, BankChip } from './ui/BrandMark';
 
 interface Props {
@@ -80,6 +81,7 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
 
   const isPending = errorCode === 'PENDING_APPROVAL' || errorCode === 'BANK_PENDING_APPROVAL';
   const isSuspended = errorCode === 'ACCOUNT_SUSPENDED' || errorCode === 'BANK_SUSPENDED';
+  const isEmailExists = !isAdminPortal && mode === 'BANK_SIGNUP' && errorCode === 'EMAIL_EXISTS';
 
   return (
     <div className="flex min-h-screen items-center justify-center px-4 py-10">
@@ -108,8 +110,9 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
               {['BCB', 'DOEL', 'NEON', 'OHB', 'SKY'].map((id) => (
                 <span
                   key={id}
-                  className="rounded-full border border-white/35 bg-slate-950/30 px-3 py-1 text-[11px] font-semibold text-white backdrop-blur-sm"
+                  className="inline-flex items-center gap-1.5 rounded-full border border-white/35 bg-slate-950/30 px-2.5 py-1 text-[11px] font-semibold text-white backdrop-blur-sm"
                 >
+                  <BankLogo bankId={id} className="h-3.5 w-3.5" />
                   {id}
                 </span>
               ))}
@@ -213,7 +216,10 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
                   autoComplete="email"
                   spellCheck={false}
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (error) { setError(null); setErrorCode(null); }
+                  }}
                   placeholder={isAdminPortal ? 'operator email' : 'name@bank.domain'}
                   className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-slate-900 focus:bg-white focus:outline-none"
                 />
@@ -237,7 +243,10 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
                   minLength={!isAdminPortal && mode === 'BANK_SIGNUP' ? 6 : 1}
                   autoComplete={!isAdminPortal && mode === 'BANK_SIGNUP' ? 'new-password' : 'current-password'}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (error) { setError(null); setErrorCode(null); }
+                  }}
                   placeholder="Password"
                   className="w-full rounded-2xl border border-slate-200 bg-slate-50 py-2.5 pl-10 pr-4 text-[13px] text-slate-950 placeholder:text-slate-500 focus:border-slate-900 focus:bg-white focus:outline-none"
                 />
@@ -248,16 +257,27 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
               <div
                 role="alert"
                 aria-live="polite"
-                className={`flex items-center gap-2.5 rounded-2xl border px-3.5 py-2.5 text-[12px] font-medium ${
-                  isPending
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-3.5 py-2.5 text-[12px] font-medium ${
+                  isPending || isEmailExists
                     ? 'border-amber-200 bg-amber-50 text-amber-900'
                     : isSuspended
                       ? 'border-rose-200 bg-rose-50 text-rose-800'
                       : 'border-rose-200 bg-rose-50 text-rose-700'
                 }`}
               >
-                <AppIcon name={isPending ? 'clock' : 'danger'} className="h-4 w-4 shrink-0" />
-                <span>{error}</span>
+                <div className="flex items-center gap-2.5">
+                  <AppIcon name={isPending || isEmailExists ? 'clock' : 'danger'} className="h-4 w-4 shrink-0" />
+                  <span>{error}</span>
+                </div>
+                {isEmailExists && (
+                  <button
+                    type="button"
+                    onClick={() => switchMode('BANK_LOGIN')}
+                    className="rounded-full bg-amber-900 px-3 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-amber-950"
+                  >
+                    Sign In →
+                  </button>
+                )}
               </div>
             )}
 
@@ -279,7 +299,9 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
             >
               <span>
                 {loading
-                  ? 'Signing in'
+                  ? !isAdminPortal && mode === 'BANK_SIGNUP'
+                    ? 'Submitting'
+                    : 'Signing in'
                   : !isAdminPortal && mode === 'BANK_SIGNUP'
                     ? 'Request Access'
                     : 'Sign In'}

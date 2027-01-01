@@ -105,13 +105,13 @@ export function extractRuleMetadata(doc: BankDocument, bodyText: string): {
   let maxAmountWithoutPoliceReport: number | null = null;
 
   const escMatch =
-    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:approv|escalat|অনুমোদন)/i) ??
+    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt|৳)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:approv|escalat|অনুমোদন)/i) ??
     text.match(/([0-9,]{4,9})\s*(?:টাকার?|টাকা)?\s*(?:বেশি|উপরে|ঊর্ধ্বে)[^\n।.]{0,60}(?:অনুমোদন|approv|escalat)/i);
   if (escMatch) {
     maxAmountWithoutEscalation = Number(escMatch[1].replace(/,/g, ''));
   }
   const policeMatch =
-    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:police|gd|fir|পুলিশ)/i) ??
+    text.match(/(?:above|over|exceeds?|more than)\s*(?:tk\.?|bdt|৳)?\s*([0-9,]{4,9})[^\n.]{0,60}(?:police|gd|fir|পুলিশ)/i) ??
     text.match(/([0-9,]{4,9})\s*(?:টাকার?|টাকা)?\s*(?:বেশি|উপরে|ঊর্ধ্বে)[^\n।.]{0,60}(?:পুলিশ|জিডি|police|gd|fir)/i);
   if (policeMatch) {
     maxAmountWithoutPoliceReport = Number(policeMatch[1].replace(/,/g, ''));
@@ -245,6 +245,14 @@ export class DocumentService {
             base.body_text,
             base.file_url,
           );
+      } else {
+        this.db
+          .prepare(
+            `INSERT OR REPLACE INTO documents
+             (doc_id, run_id, issuer, bank, title, issued, effective, replaces, withdrawn_at, format, topic, freeze_requirements_json, evidence_required_json, body_text, file_url)
+             VALUES (?, ?, ?, ?, ?, NULL, NULL, NULL, ?, 'TEXT', 'FREEZE_RULE', '{}', '[]', NULL, NULL)`,
+          )
+          .run(event.withdrawn, runId, event.bank, inferBank(event.bank), event.withdrawn, now);
       }
     }
 
@@ -309,11 +317,17 @@ export class DocumentService {
       });
     }
 
-    // Prefer bank-specific active rules sorted newest effective first, then council/emergency directives
+    // Prefer bank-specific active rules sorted newest effective date first, then council/emergency directives
+    const effById = new Map<string, string>();
+    for (const doc of active) {
+      effById.set(doc.doc_id, doc.effective || doc.issued || '');
+    }
     return rules.sort((a, b) => {
       const aBankMatch = a.issuer.toUpperCase() === bank.toUpperCase() ? 1 : 0;
       const bBankMatch = b.issuer.toUpperCase() === bank.toUpperCase() ? 1 : 0;
       if (aBankMatch !== bBankMatch) return bBankMatch - aBankMatch;
+      const effCmp = (effById.get(b.docId) ?? '').localeCompare(effById.get(a.docId) ?? '');
+      if (effCmp !== 0) return effCmp;
       return b.docId.localeCompare(a.docId);
     });
   }

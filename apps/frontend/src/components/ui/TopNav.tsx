@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { getBankMeta } from '@/lib/format';
 import { AppIcon } from './AppIcon';
+import { BankLogo } from './BankLogo';
 import { BrandMark } from './BrandMark';
 
 export interface NavTab {
@@ -22,6 +23,8 @@ interface TopNavProps {
   alertHref?: string;
   onSearchClick?: () => void;
   autoRefresh: boolean;
+  lastSyncedAt?: string | null;
+  syncDegraded?: boolean;
   onToggleAutoRefresh: () => void;
   onManualRefresh: () => void;
   refreshing: boolean;
@@ -42,6 +45,8 @@ export function TopNav({
   alertHref,
   onSearchClick,
   autoRefresh,
+  lastSyncedAt,
+  syncDegraded = false,
   onToggleAutoRefresh,
   onManualRefresh,
   refreshing,
@@ -111,18 +116,35 @@ export function TopNav({
           <button
             type="button"
             onClick={onToggleAutoRefresh}
+            title={lastSyncedAt ? `Last synced ${lastSyncedAt}` : 'Auto-refresh'}
             aria-label={autoRefresh ? 'Pause auto-refresh' : 'Resume auto-refresh'}
             className={`hidden items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition-colors sm:inline-flex focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/25 ${
-              autoRefresh
-                ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
-                : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900'
+              syncDegraded
+                ? 'border-rose-300 bg-rose-50 text-rose-800 hover:bg-rose-100'
+                : autoRefresh
+                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                  : 'border-slate-300 bg-white text-slate-600 hover:text-slate-900'
             }`}
           >
             <AppIcon
-              name="radio"
-              className={`h-3.5 w-3.5 ${autoRefresh ? 'animate-pulse text-emerald-600' : 'text-slate-500'}`}
+              name={syncDegraded ? 'danger' : 'radio'}
+              className={`h-3.5 w-3.5 ${
+                syncDegraded
+                  ? 'text-rose-600'
+                  : autoRefresh
+                    ? 'animate-pulse text-emerald-600'
+                    : 'text-slate-500'
+              }`}
             />
-            <span>{autoRefresh ? 'Live' : 'Paused'}</span>
+            <span>
+              {syncDegraded
+                ? 'Degraded'
+                : autoRefresh
+                  ? lastSyncedAt
+                    ? `Live · ${lastSyncedAt}`
+                    : 'Live'
+                  : 'Paused'}
+            </span>
           </button>
 
           <button
@@ -162,10 +184,10 @@ export function TopNav({
 
           <div className="hidden items-center gap-2 rounded-full border border-slate-200 bg-white py-1 pl-1 pr-2.5 lg:flex">
             <div
-              className="flex h-7 w-7 items-center justify-center rounded-full text-[11px] font-bold text-white"
+              className="flex h-7 w-7 items-center justify-center rounded-[9px] text-[11px] font-bold text-white"
               style={{ backgroundColor: bankMeta ? bankMeta.color : '#0F172A' }}
             >
-              {bankMeta ? bankMeta.id.slice(0, 2) : 'AD'}
+              {bankMeta ? <BankLogo bankId={bankMeta.id} className="h-[18px] w-[18px]" /> : 'AD'}
             </div>
             <div className="flex flex-col leading-tight">
               <span className="text-[11px] font-semibold text-slate-900">{roleLabel}</span>

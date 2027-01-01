@@ -21,10 +21,12 @@ export default function AdminOverviewPage() {
       runScoped={Boolean(runFilter)}
       exploreQuery={searchQuery}
       onExploreQueryChange={setSearchQuery}
-      onNavigateTab={(tab, fail) => {
+      onNavigateTab={(tab, fail, caseQuery) => {
         if (typeof fail === 'boolean') setOnlyFailures(fail);
+        if (typeof caseQuery === 'string') setSearchQuery(caseQuery);
         if (tab === 'BANKS') router.push('/admin/banks');
         else if (tab === 'COSTS') router.push('/admin/costs');
+        else if (caseQuery) router.push(`/admin/activity?view=CASES&q=${encodeURIComponent(caseQuery)}`);
         else router.push(fail ? '/admin/activity?failures=1' : '/admin/activity');
       }}
     />

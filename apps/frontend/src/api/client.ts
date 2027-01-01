@@ -190,6 +190,7 @@ export interface AdminActivityResponse {
 
 export interface AdminCostsResponse {
   total_llm_cost: number;
+  caseless_reply_cost?: number;
   case_count: number;
   cases: Array<{
     run_id: string;
@@ -200,6 +201,40 @@ export interface AdminCostsResponse {
     banks: string[];
     llm_cost: number;
     opened_at: string;
+  }>;
+}
+
+export interface AdminCaseDetailResponse {
+  case: AdminCaseRow & {
+    banks: string[];
+    victim_accounts: string[];
+    suspect_accounts: string[];
+    linked_case_ids: string[];
+  };
+  steps: CaseStepItem[];
+  freezes: AdminFreezeRow[];
+  evidence: Array<{
+    evidence_id: string;
+    kind: string;
+    summary: string | null;
+    source_message_id?: string | null;
+  }>;
+  corrections: Array<{
+    id: number;
+    bank_id: string;
+    officer: string;
+    marked_wrong: number;
+    why: string;
+    at: string;
+  }>;
+  messages: Array<{
+    message_id: string;
+    bank: string;
+    customer_id: string;
+    customer_name: string | null;
+    transfer_ref: string | null;
+    text: string;
+    city_ts: string | null;
   }>;
 }
 
@@ -278,6 +313,7 @@ export interface CaseDetailResponse {
       kind: string | null;
     }>;
     linked_case_ids: string[];
+    accessible_linked_case_ids?: string[];
   };
   steps: CaseStepItem[];
   freezes: AdminFreezeRow[];

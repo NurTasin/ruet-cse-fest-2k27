@@ -10,6 +10,12 @@ async function main() {
     if (!app.config.sessionSecret || app.config.sessionSecret === 'golden-hour-dev-secret-change-me') {
       throw new Error('SESSION_SECRET must be changed from the default dev secret in production.');
     }
+    if (app.config.adminPassword === 'admin1234') {
+      console.warn('[SECURITY] ADMIN_PASSWORD is using the default dev value in production; rotate it before submission.');
+    }
+    if (!app.config.llmApiKey) {
+      console.warn('[CONFIG] LLM_API_KEY is empty; autonomous agent will run in deterministic fallback mode.');
+    }
   }
 
   // Recover any in-flight events and catch up active runs from City /inbox?after=n
