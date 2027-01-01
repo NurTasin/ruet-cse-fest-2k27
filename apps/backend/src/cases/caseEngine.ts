@@ -352,6 +352,7 @@ export class CaseEngine {
         String(result.evidence_id),
         'STATEMENT',
         typeof result.text === 'string' ? result.text.slice(0, 200) : String(payload.info ?? ''),
+        payload.message_id ? String(payload.message_id) : undefined,
       );
     }
 
@@ -386,8 +387,12 @@ export class CaseEngine {
           renewed: Boolean(result.renewed),
         });
       } else if (result.status === 'REJECTED') {
-        if (payload.freeze_id) {
-          records.updateFreezeStatus(event.run_id, String(payload.freeze_id), 'REJECTED', String(result.reason ?? ''));
+        const rejectReason = String(result.reason ?? 'REJECTED');
+        if (payload.freeze_id && (actionType === 'CONFIRM_FREEZE' || actionType === 'RELEASE_FREEZE')) {
+          // Do NOT overwrite an ACTIVE/UNDER_REVIEW freeze's status to REJECTED when a confirm/release is rejected
+          records.recordFreezeRejectionNote(event.run_id, String(payload.freeze_id), `${actionType}: ${rejectReason}`);
+        } else if (payload.freeze_id) {
+          records.updateFreezeStatus(event.run_id, String(payload.freeze_id), 'REJECTED', rejectReason);
         } else {
           records.upsertFreeze({
             runId: event.run_id,
@@ -398,7 +403,7 @@ export class CaseEngine {
             basis: payload.basis ? String(payload.basis) : null,
             evidence: Array.isArray(payload.evidence) ? payload.evidence.map(String) : [],
             status: 'REJECTED',
-            rejectReason: String(result.reason ?? 'REJECTED'),
+            rejectReason,
           });
         }
       }
@@ -608,6 +613,9 @@ export class CaseEngine {
 
     const evidence = records.getCaseEvidence(runId, caseId);
     const freezes = records.getCaseFreezes(runId, caseId);
+    const caseMessages = records.getCaseMessages(runId, caseId);
+    const caseActions = records.getCaseActions(runId, caseId);
+    const allSteps = records.getCaseSteps(runId, caseId);
     const notices = records.getActiveNoticesForBank(bank);
     const corrections = records.getCorrectionsForBank(bank, 5);
     const activeRules = docs.getActiveFreezeRules(runId, bank).slice(0, 8);
@@ -618,21 +626,82 @@ export class CaseEngine {
       return;
     }
 
+    const messagesSummary = caseMessages.length > 0
+      ? caseMessages
+          .map(
+            (m) =>
+              `- [${m.messageId}] bank=${m.bank} customer=${m.customerId} (${m.customerName ?? 'unknown'}) accounts=${JSON.stringify(m.customerAccounts)} transfer_ref=${m.transferRef ?? 'null'} text="${maskPhoneNumbers(m.text).slice(0, 300)}"`,
+          )
+          .join('\n')
+      : 'None';
+
+    const actionsSummary = caseActions.length > 0
+      ? caseActions
+          .slice(-20)
+          .map((a) => {
+            const p = String(a.payload_json || '{}').slice(0, 180);
+            const r = a.result_json ? String(a.result_json).slice(0, 140) : 'PENDING';
+            return `- ${String(a.action_id ?? 'NO_ID')} ${String(a.type)} [${String(a.status)}] args=${p} result=${r}`;
+          })
+          .join('\n')
+      : 'None';
+
+    const priorStepsSummary = allSteps
+      .filter((s) => s.kind !== 'LLM_REASONING')
+      .slice(-20)
+      .map((s) => {
+        const inp = s.input_json ? String(s.input_json).slice(0, 120) : '';
+        const ev = String(s.evidence_ids_json || '[]');
+        const dIds = String(s.document_ids_json || '[]');
+        return `- #${String(s.seq)} ${String(s.kind)} ${s.tool ? `(${String(s.tool)})` : ''} -> ${String(s.result ?? '')} in=${inp} docs=${dIds} ev=${ev}`;
+      })
+      .join('\n');
+
+    // Collect already-read documents for this case so the LLM does not waste tokens re-fetching them
+    const fetchedDocIds = new Set<string>();
+    for (const s of allSteps) {
+      if (s.kind === 'DOCUMENT') {
+        const docIds = JSON.parse(String(s.document_ids_json || '[]')) as string[];
+        for (const id of docIds) fetchedDocIds.add(id);
+      }
+    }
+    const cachedDocs = [...fetchedDocIds]
+      .slice(-6)
+      .map((docId) => {
+        const docRow = docs.getDocById(runId, docId);
+        if (!docRow) return null;
+        return `--- ${docRow.doc_id}: ${docRow.title ?? docRow.doc_id} (${docRow.withdrawn_at ? 'WITHDRAWN' : 'ACTIVE'}) ---\n${(docRow.body_text ?? '').slice(0, 1800)}`;
+      })
+      .filter((x): x is string => Boolean(x))
+      .join('\n\n');
+
     const systemContent = [
       GOLDEN_HOUR_SYSTEM_PROMPT,
       '',
       `=== CURRENT CASE STATE (${runId} / ${caseId}) ===`,
       `Status: ${caseRow.status}, Banks: ${caseRow.banks_json}, Victim accounts: ${caseRow.victim_accounts_json}, Suspect accounts: ${caseRow.suspect_accounts_json}`,
-      `Evidence collected: ${JSON.stringify(evidence)}`,
+      `Evidence collected (note source_message_id for ST-/F- caller scoping): ${JSON.stringify(evidence)}`,
       `Freezes recorded: ${JSON.stringify(freezes)}`,
       `Active freeze rules for ${bank}: ${JSON.stringify(activeRules.map((r) => ({ doc_id: r.docId, title: r.title, channel: r.channel ?? null, requirements: r.requirements })))}`,
+      '',
+      `=== ALL CASE CALLERS & MESSAGES (use exact message_id when calling ASK_CALLER) ===`,
+      messagesSummary,
+      '',
+      `=== ACTIONS IN THIS CASE (do not duplicate pending actions) ===`,
+      actionsSummary,
+      '',
+      `=== PRIOR STEPS (last 20 — do not re-fetch lookups already shown) ===`,
+      priorStepsSummary || 'None yet.',
+      cachedDocs ? `\n=== ALREADY-READ DOCUMENTS (do not re-fetch) ===\n${cachedDocs}` : '',
       '',
       `=== LIVE BANK NOTICES (${bank} — answer-only, NEVER authorize freezes) ===`,
       buildNoticeContext(notices),
       '',
       `=== PAST OFFICER CORRECTIONS (${bank}) ===`,
       buildCorrectionContext(corrections),
-    ].join('\n');
+    ]
+      .filter((line) => line !== undefined)
+      .join('\n');
 
     const messages: ChatMessage[] = [
       { role: 'system', content: systemContent },

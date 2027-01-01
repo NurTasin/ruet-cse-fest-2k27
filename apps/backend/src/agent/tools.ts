@@ -302,11 +302,10 @@ export async function executeAgentTool(
       case 'action': {
         const actionType = toolName === 'listRequests' ? 'LIST_REQUESTS' : String(args.type);
         const actionPayload = buildActionPayload(actionType, args);
-        const idempotencyKey = crypto
-          .createHash('sha256')
-          .update(`${runId}|${caseId}|${JSON.stringify(actionPayload)}`)
-          .digest('hex')
-          .slice(0, 32);
+        // Generate a fresh idempotency key per new action submission so repeatable actions
+        // (e.g. LIST_REQUESTS, or retries of RELEASE_FREEZE / REQUEST_FREEZE with new evidence)
+        // never collide on SQLite's UNIQUE constraint on actions.idempotency_key.
+        const idempotencyKey = crypto.randomUUID().replace(/-/g, '');
 
         try {
           const accepted = await cityClient.submitAction(runId, caseId, actionPayload, idempotencyKey);

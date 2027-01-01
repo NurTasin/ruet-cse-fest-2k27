@@ -515,6 +515,8 @@ export class RecordsService {
   // --- Freezes ---
 
   upsertFreeze(input: FreezeUpsertInput): void {
+    const now = new Date().toISOString();
+
     if (input.freezeId) {
       const existing = this.db
         .prepare(`SELECT id FROM freezes WHERE run_id = ? AND freeze_id = ?`)
@@ -539,9 +541,75 @@ export class RecordsService {
             input.rejectReason ?? null,
             input.renewed ? 1 : 0,
             input.status ?? 'ACTIVE',
-            new Date().toISOString(),
+            now,
             existing.id,
           );
+        return;
+      }
+
+      // Deduplicate: promote the matching pending STARTING row (freeze_id IS NULL) in place
+      const pending = this.db
+        .prepare(
+          `SELECT id FROM freezes
+           WHERE run_id = ? AND case_id = ? AND account_id = ? AND status = 'STARTING' AND freeze_id IS NULL
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.runId, input.caseId, input.accountId) as { id: number } | undefined;
+
+      if (pending) {
+        this.db
+          .prepare(
+            `UPDATE freezes SET
+               freeze_id = ?,
+               bank = COALESCE(NULLIF(?, 'UNKNOWN'), bank),
+               amount = CASE WHEN ? > 0 THEN ? ELSE amount END,
+               basis = COALESCE(?, basis),
+               kind = COALESCE(?, kind),
+               status = ?,
+               reject_reason = ?,
+               renewed = CASE WHEN ? = 1 THEN 1 ELSE renewed END,
+               resolved_at = CASE WHEN ? IN ('LAPSED', 'RELEASED', 'REJECTED') THEN ? ELSE resolved_at END
+             WHERE id = ?`,
+          )
+          .run(
+            input.freezeId,
+            input.bank,
+            input.amount,
+            input.amount,
+            input.basis ?? null,
+            input.kind ?? null,
+            input.status ?? 'ACTIVE',
+            input.rejectReason ?? null,
+            input.renewed ? 1 : 0,
+            input.status ?? 'ACTIVE',
+            now,
+            pending.id,
+          );
+        return;
+      }
+    }
+
+    // If a REQUEST_FREEZE was rejected without a freeze_id, update the pending STARTING row in place
+    if (!input.freezeId && input.status === 'REJECTED') {
+      const pending = this.db
+        .prepare(
+          `SELECT id FROM freezes
+           WHERE run_id = ? AND case_id = ? AND account_id = ? AND status = 'STARTING' AND freeze_id IS NULL
+           ORDER BY id DESC LIMIT 1`,
+        )
+        .get(input.runId, input.caseId, input.accountId) as { id: number } | undefined;
+
+      if (pending) {
+        this.db
+          .prepare(
+            `UPDATE freezes SET
+               status = 'REJECTED',
+               reject_reason = ?,
+               basis = COALESCE(?, basis),
+               resolved_at = ?
+             WHERE id = ?`,
+          )
+          .run(input.rejectReason ?? null, input.basis ?? null, now, pending.id);
         return;
       }
     }
@@ -564,9 +632,25 @@ export class RecordsService {
         input.kind ?? null,
         input.status ?? 'STARTING',
         input.rejectReason ?? null,
-        new Date().toISOString(),
+        now,
         input.renewed ? 1 : 0,
       );
+  }
+
+  /**
+   * Records a rejection reason for a follow-up CONFIRM_FREEZE or RELEASE_FREEZE
+   * without clobbering the freeze's current status (e.g. ACTIVE / UNDER_REVIEW).
+   */
+  recordFreezeRejectionNote(runId: string, freezeId: string, rejectReason: string): Record<string, unknown> | null {
+    const row = this.db
+      .prepare(`SELECT * FROM freezes WHERE run_id = ? AND freeze_id = ?`)
+      .get(runId, freezeId) as Record<string, unknown> | undefined;
+    if (!row) return null;
+
+    this.db
+      .prepare(`UPDATE freezes SET reject_reason = ? WHERE id = ?`)
+      .run(rejectReason, row.id);
+    return row;
   }
 
   updateFreezeStatus(runId: string, freezeId: string, status: string, rejectReason?: string): Record<string, unknown> | null {
