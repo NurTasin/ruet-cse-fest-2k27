@@ -1,0 +1,197 @@
+'use client';
+
+import { useState } from 'react';
+import type { BankSummary } from '@/api/client';
+import { formatShortTime } from '@/lib/format';
+import { AppIcon } from '../ui/AppIcon';
+import { BankAvatar } from '../ui/BrandMark';
+import { HatchedLimitBar } from '../ui/DataViz';
+import { StatusPill } from '../ui/StatusPill';
+
+interface Props {
+  banks: BankSummary[];
+  busyBankId: string | null;
+  onAction: (bankId: string, action: 'approve' | 'suspend') => Promise<void>;
+}
+
+export function AdminBanks({ banks, busyBankId, onAction }: Props) {
+  const [selectedId, setSelectedId] = useState<string>(banks[0]?.bank_id ?? 'BCB');
+  const selected = banks.find((b) => b.bank_id === selectedId) ?? banks[0] ?? null;
+
+  return (
+    <div className="grid gap-5 lg:grid-cols-12">
+      <div className="grid gap-4 sm:grid-cols-2 lg:col-span-8">
+        {banks.map((b) => {
+          const isSelected = selected?.bank_id === b.bank_id;
+          const status = b.suspended ? 'SUSPENDED' : b.approved ? 'APPROVED' : 'PENDING';
+          const pendingUsers = b.users.filter((u) => !u.approved_at && !u.suspended).length;
+          const totalFreezes = b.freeze_stats.total;
+          const acceptPct =
+            totalFreezes > 0 ? Math.round((b.freeze_stats.active / totalFreezes) * 100) : 0;
+
+          return (
+            <button
+              key={b.bank_id}
+              type="button"
+              onClick={() => setSelectedId(b.bank_id)}
+              className={`bento-card flex flex-col p-5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#111111]/30 ${
+                isSelected ? 'ring-2 ring-[#111111]' : 'hover:bg-white'
+              }`}
+            >
+              <div className="mb-4 flex w-full items-start justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <BankAvatar bankId={b.bank_id} subBadge={pendingUsers > 0} />
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-[15px] font-semibold text-[#111111]">{b.bank_id}</h3>
+                      {b.connected && (
+                        <span className="h-2 w-2 rounded-full bg-emerald-500" title="Connected" />
+                      )}
+                    </div>
+                    <p className="text-[12px] text-slate-500">{b.name}</p>
+                  </div>
+                </div>
+                <StatusPill status={status} />
+              </div>
+
+              <HatchedLimitBar
+                label="Freezes"
+                usedText={`${b.freeze_stats.active}/${totalFreezes}`}
+                pct={acceptPct}
+                tone={b.suspended ? 'orange' : b.approved ? 'blue' : 'orange'}
+              />
+
+              <div className="mt-4 flex w-full items-center justify-between border-t border-black/[0.04] pt-3 text-[12px] text-slate-500">
+                <span className="tabular-nums">
+                  Act <strong className="text-[#111111]">{b.activity_count}</strong>
+                </span>
+                <span className="tabular-nums">
+                  Rej <strong className="text-orange-600">{b.freeze_stats.rejected}</strong>
+                </span>
+                <span className="inline-flex items-center gap-1 tabular-nums">
+                  <AppIcon name="users" className="h-3.5 w-3.5" />
+                  <strong className="text-[#111111]">{b.users.length}</strong>
+                  {pendingUsers > 0 && (
+                    <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800">
+                      +{pendingUsers}
+                    </span>
+                  )}
+                </span>
+              </div>
+            </button>
+          );
+        })}
+
+        {/* 6th symmetry tile summarizing network-wide totals */}
+        <div className="glass-insight relative flex flex-col justify-between overflow-hidden rounded-[24px] p-5 text-white shadow-[0_14px_34px_-12px_rgba(11,27,59,0.5)]">
+          <div className="flex items-center justify-between text-[11px] font-semibold">
+            <span className="rounded-full border border-white/35 bg-slate-950/30 px-2.5 py-0.5 backdrop-blur-sm">
+              Network
+            </span>
+            <AppIcon name="bolt" className="h-4 w-4 text-amber-300" />
+          </div>
+          <div className="my-3 text-[36px] font-semibold leading-none tracking-[-0.04em] text-white tabular-nums">
+            {banks.filter((b) => b.approved && !b.suspended).length}/{banks.length}
+          </div>
+          <div className="flex items-center justify-between text-[11px] font-medium text-slate-100 tabular-nums">
+            <span>{banks.filter((b) => b.connected).length} connected</span>
+            <span>{banks.reduce((s, b) => s + b.users.length, 0)} officers</span>
+          </div>
+        </div>
+      </div>
+
+      <aside className="lg:col-span-4">
+        <div className="bento-card sticky top-24 p-6">
+          {selected ? (
+            <>
+              <div className="mb-5 flex items-center justify-between">
+                <h3 className="text-[16px] font-semibold text-[#111111]">Tenant</h3>
+                <StatusPill
+                  status={selected.suspended ? 'SUSPENDED' : selected.approved ? 'APPROVED' : 'PENDING'}
+                />
+              </div>
+
+              <div className="flex items-center gap-3 rounded-2xl bg-[#F5F6F8] p-4">
+                <BankAvatar bankId={selected.bank_id} size="lg" />
+                <div className="min-w-0">
+                  <div className="truncate text-[16px] font-semibold text-[#111111]">
+                    {selected.name}
+                  </div>
+                  <div className="text-[11px] font-medium text-slate-500">
+                    {selected.connected ? 'FULL API' : 'LIMITED API'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-5">
+                <div className="mb-2.5 flex items-center justify-between text-[12px]">
+                  <span className="font-semibold text-[#111111]">
+                    Users ({selected.users.length})
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[11px] text-emerald-700 font-medium">
+                    <AppIcon name="bolt" className="h-3 w-3" /> AI active
+                  </span>
+                </div>
+
+                {selected.users.length === 0 ? (
+                  <p className="rounded-2xl border border-dashed border-slate-200 px-4 py-5 text-center text-[12px] text-slate-500">
+                    No users
+                  </p>
+                ) : (
+                  <div className="max-h-[260px] space-y-2 overflow-y-auto thin-scroll">
+                    {selected.users.map((u) => {
+                      const uStatus = u.suspended
+                        ? 'SUSPENDED'
+                        : u.approved_at
+                          ? 'APPROVED'
+                          : 'PENDING';
+                      return (
+                        <div
+                          key={u.id}
+                          className="flex items-center justify-between gap-2 rounded-2xl border border-black/[0.04] bg-[#FAFBFD] px-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="truncate text-[12px] font-medium text-[#111111]">
+                              {u.email}
+                            </div>
+                            <div className="font-mono text-[10px] text-slate-400">
+                              {formatShortTime(u.created_at)}
+                            </div>
+                          </div>
+                          <StatusPill status={uStatus} />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-6 space-y-2.5">
+                <button
+                  type="button"
+                  disabled={busyBankId === selected.bank_id}
+                  onClick={() => void onAction(selected.bank_id, 'approve')}
+                  className="flex w-full items-center justify-center gap-2 rounded-full bg-[#111111] py-3 text-[13px] font-semibold text-white transition-colors hover:bg-[#262626] disabled:opacity-50"
+                >
+                  <AppIcon name="shield" className="h-4 w-4" />
+                  Approve {selected.bank_id}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyBankId === selected.bank_id}
+                  onClick={() => void onAction(selected.bank_id, 'suspend')}
+                  className="flex w-full items-center justify-center gap-2 rounded-full border border-rose-200 bg-rose-50 py-2.5 text-[13px] font-semibold text-rose-700 transition-colors hover:bg-rose-100 disabled:opacity-50"
+                >
+                  <AppIcon name="shieldOff" className="h-4 w-4" />
+                  Suspend Portal
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="text-sm text-slate-500">Select bank</p>
+          )}
+        </div>
+      </aside>
+    </div>
+  );
+}

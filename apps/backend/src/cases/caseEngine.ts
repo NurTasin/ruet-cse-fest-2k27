@@ -531,7 +531,19 @@ export class CaseEngine {
       try {
         const buf = await cityClient.getRunFile(event.run_id, att.id);
         const extracted = await extractPdfClaims(buf, att.name, this.deps.visionClient);
-        attachmentNotes.push(`File ${att.id} (${att.name}): ${extracted.text.slice(0, 800)}`);
+        attachmentNotes.push(`File ${att.id} (${att.name}${extracted.isScanned ? ', SCANNED' : ''}): ${extracted.text.slice(0, 800)}`);
+        records.addCaseStep({
+          runId: event.run_id,
+          caseId,
+          cityTs: event.at,
+          kind: 'ATTACHMENT_EXTRACTED',
+          tool: 'vision',
+          input: { file_id: att.id, name: att.name },
+          output: extracted.extractedFields,
+          result: extracted.isScanned ? 'SCANNED_EXTRACTED' : 'TEXT_EXTRACTED',
+          evidenceIds: [att.id],
+          llmCost: extracted.costUsd,
+        });
       } catch {
         attachmentNotes.push(`File ${att.id} (${att.name}) attached.`);
       }

@@ -44,7 +44,17 @@ export function getSessionUser(db: AppDatabase, request: FastifyRequest): Authen
   };
 }
 
-function createSession(db: AppDatabase, reply: FastifyReply, userId: number): string {
+export interface CookieOptions {
+  sameSite?: 'lax' | 'none' | 'strict';
+  secure?: boolean;
+}
+
+function createSession(
+  db: AppDatabase,
+  reply: FastifyReply,
+  userId: number,
+  cookieOpts: CookieOptions = {},
+): string {
   const token = crypto.randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + SESSION_TTL_MS).toISOString();
   db.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)`).run(
@@ -55,7 +65,8 @@ function createSession(db: AppDatabase, reply: FastifyReply, userId: number): st
   reply.setCookie(SESSION_COOKIE_NAME, token, {
     path: '/',
     httpOnly: true,
-    sameSite: 'lax',
+    sameSite: cookieOpts.sameSite ?? 'lax',
+    secure: cookieOpts.secure ?? false,
     expires: new Date(expiresAt),
   });
   return token;
@@ -107,7 +118,11 @@ export function requireApprovedBank(db: AppDatabase) {
   };
 }
 
-export function registerAuthRoutes(fastify: FastifyInstance, db: AppDatabase): void {
+export function registerAuthRoutes(
+  fastify: FastifyInstance,
+  db: AppDatabase,
+  cookieOpts: CookieOptions = {},
+): void {
   fastify.post('/api/auth/admin/login', async (request, reply) => {
     const body = (request.body ?? {}) as { email?: string; password?: string };
     const email = (body.email ?? '').trim().toLowerCase();
@@ -121,7 +136,7 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDatabase): v
       return reply.code(401).send({ error: 'INVALID_CREDENTIALS', message: 'Invalid admin email or password' });
     }
 
-    createSession(db, reply, user.id);
+    createSession(db, reply, user.id, cookieOpts);
     return reply.send({
       user: { id: user.id, email: user.email, role: user.role, bank_id: null },
     });
@@ -195,7 +210,7 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDatabase): v
       return reply.code(403).send({ error: 'BANK_PENDING_APPROVAL', message: `Bank ${user.bank_id} is pending admin approval` });
     }
 
-    createSession(db, reply, user.id);
+    createSession(db, reply, user.id, cookieOpts);
     return reply.send({
       user: {
         id: user.id,
@@ -211,7 +226,11 @@ export function registerAuthRoutes(fastify: FastifyInstance, db: AppDatabase): v
     if (token) {
       db.prepare(`DELETE FROM sessions WHERE token = ?`).run(token);
     }
-    reply.clearCookie(SESSION_COOKIE_NAME, { path: '/' });
+    reply.clearCookie(SESSION_COOKIE_NAME, {
+      path: '/',
+      sameSite: cookieOpts.sameSite ?? 'lax',
+      secure: cookieOpts.secure ?? false,
+    });
     return reply.send({ ok: true });
   });
 
