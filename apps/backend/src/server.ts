@@ -81,8 +81,17 @@ export async function createApp(overrides: Partial<AppConfig> = {}): Promise<App
     bodyLimit: 1024 * 1024, // 1 MB per City API spec
   });
 
+  const isProd = process.env.NODE_ENV === 'production';
+  if (isProd && config.corsOrigin === '*') {
+    fastify.log.error('Refusing CORS_ORIGIN=* with credentials:true in production; CORS disabled.');
+  }
   await fastify.register(cors, {
-    origin: config.corsOrigin === '*' ? true : config.corsOrigin.split(',').map((s) => s.trim()),
+    origin:
+      config.corsOrigin === '*'
+        ? isProd
+          ? false
+          : true
+        : config.corsOrigin.split(',').map((s) => s.trim()),
     credentials: true,
   });
 

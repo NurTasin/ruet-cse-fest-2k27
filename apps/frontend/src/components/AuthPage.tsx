@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { ApiError, apiFetch, type PortalUser } from '@/api/client';
 import { AppIcon } from './ui/AppIcon';
 import { BankLogo } from './ui/BankLogo';
@@ -23,6 +23,11 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [mounted, setMounted] = useState(false);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   const switchMode = (next: BankMode) => {
     setMode(next);
@@ -163,7 +168,7 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form method="post" onSubmit={handleSubmit} className="space-y-4">
             {!isAdminPortal && mode === 'BANK_SIGNUP' && (
               <div>
                 <div className="mb-1.5 flex items-center justify-between">
@@ -289,7 +294,7 @@ export function AuthPage({ onLogin, variant = 'BANK' }: Props) {
 
             <button
               type="submit"
-              disabled={loading}
+              disabled={loading || !mounted}
               className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-[#0F172A] py-3 text-[13px] font-semibold text-white transition-colors hover:bg-slate-800 disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/40 focus-visible:ring-offset-2"
             >
               <span>

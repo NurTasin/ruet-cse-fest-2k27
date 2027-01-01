@@ -14,7 +14,7 @@ import type { AppConfig } from '../config.js';
 import type { RecordsService } from '../records/records.js';
 import type { IncomingEvent } from '../intake/types.js';
 import type { DocumentService } from '../agent/docs.js';
-import type { ChatMessage, LlmClient } from '../agent/llm.js';
+import { formatFetchError, isTransientLlmError, type ChatMessage, type LlmClient } from '../agent/llm.js';
 import {
   buildCorrectionContext,
   buildNoticeContext,
@@ -194,18 +194,28 @@ export class CaseEngine {
       return;
     }
 
-    // Check if message belongs to an existing open case (deterministic join)
-    const joinMatch = findMatchingOpenCase(records, event, suspectFromTx);
+    // Idempotency on worker retry: if this message already opened/joined a case, reuse it
+    const existingMsg = records.getMessage(event.run_id, event.id);
+    const joinMatch = existingMsg?.caseId ? null : findMatchingOpenCase(records, event, suspectFromTx);
     let caseId: string;
 
-    if (joinMatch) {
+    if (existingMsg?.caseId) {
+      caseId = existingMsg.caseId;
+    } else if (joinMatch) {
       caseId = joinMatch.caseId;
       await cityClient.addCaseMessage(event.run_id, caseId, event.id);
       records.linkMessageToCase(event.run_id, event.id, caseId);
+      const existingCase = records.getCase(event.run_id, caseId);
+      const existingSuspects = new Set(
+        JSON.parse(existingCase?.suspect_accounts_json || '[]') as string[],
+      );
+      const victimAccountsToAdd = pre.likelyWrongFreezeComplaint
+        ? []
+        : event.customer.accounts.filter((a) => !existingSuspects.has(a));
       records.updateCaseMeta(event.run_id, caseId, {
         addCallerIds: [event.customer.id],
         addMessageIds: [event.id],
-        addVictimAccounts: event.customer.accounts,
+        ...(victimAccountsToAdd.length > 0 ? { addVictimAccounts: victimAccountsToAdd } : {}),
         addBanks: [event.bank],
         status: 'GATHERING',
       });
@@ -266,7 +276,9 @@ export class CaseEngine {
         event.id,
       );
       records.updateCaseMeta(event.run_id, caseId, {
-        addBanks: [transfer.from_bank, transfer.to_bank].filter(Boolean),
+        addBanks: [transfer.from_bank, transfer.to_bank].filter(
+          (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
+        ),
         addSuspectAccounts: transfer.to_account !== 'CASH' ? [transfer.to_account] : [],
       });
     }
@@ -418,16 +430,57 @@ export class CaseEngine {
         }
 
         const newStatus = actionType === 'RELEASE_FREEZE' ? 'RELEASED' : 'ACTIVE';
+        let resolvedAccount = acct;
+        let resolvedBank = bank;
+        let resolvedAmount = Number(payload.amount ?? 0);
+        let resolvedBasis = payload.basis ? String(payload.basis) : null;
+        let resolvedKind = result.kind
+          ? String(result.kind)
+          : actionType === 'CONFIRM_FREEZE'
+            ? 'PERMANENT'
+            : null;
+
+        // Backfill metadata for prior-shift freezes (e.g. RELEASE_FREEZE / CONFIRM_FREEZE without account_id in payload)
+        if (!resolvedAccount && (actionType === 'RELEASE_FREEZE' || actionType === 'CONFIRM_FREEZE')) {
+          const existingRow = records
+            .getCaseFreezes(event.run_id, caseId)
+            .find((f) => f.freeze_id === freezeId);
+          if (existingRow && existingRow.account_id && existingRow.account_id !== freezeId) {
+            resolvedAccount = String(existingRow.account_id);
+            resolvedBank = String(existingRow.bank || inferBankFromAccount(resolvedAccount));
+            resolvedAmount = resolvedAmount || Number(existingRow.amount ?? 0);
+            resolvedBasis = resolvedBasis ?? (existingRow.basis ? String(existingRow.basis) : null);
+            resolvedKind = resolvedKind ?? (existingRow.kind ? String(existingRow.kind) : null);
+          } else {
+            try {
+              const freezeInfo = await this.deps.cityClient.getFreeze(event.run_id, freezeId);
+              if (freezeInfo.account_id) {
+                resolvedAccount = freezeInfo.account_id;
+                resolvedBank = freezeInfo.bank ?? inferBankFromAccount(freezeInfo.account_id);
+              }
+              if (!resolvedAmount && freezeInfo.amount) resolvedAmount = freezeInfo.amount;
+              if (!resolvedBasis && freezeInfo.basis) resolvedBasis = freezeInfo.basis;
+              if (!resolvedKind && freezeInfo.kind) resolvedKind = freezeInfo.kind;
+            } catch {
+              // Best-effort backfill; proceed even if City lookup fails
+            }
+          }
+        }
+
+        if (resolvedBank && resolvedBank !== 'UNKNOWN') {
+          records.updateCaseMeta(event.run_id, caseId, { addBanks: [resolvedBank] });
+        }
+
         records.upsertFreeze({
           runId: event.run_id,
           caseId,
           freezeId,
-          bank,
-          accountId: acct || freezeId,
-          amount,
-          basis,
-          evidence,
-          kind,
+          bank: resolvedBank,
+          accountId: resolvedAccount || freezeId,
+          amount: resolvedAmount,
+          basis: resolvedBasis,
+          evidence: Array.isArray(payload.evidence) ? payload.evidence.map(String) : [],
+          kind: resolvedKind,
           status: newStatus,
           renewed: Boolean(result.renewed),
         });
@@ -456,6 +509,32 @@ export class CaseEngine {
 
     // Skip waking the LLM on non-actionable WATCH_ACCOUNT / LIST_REQUESTS results when other actions are still pending
     if (actionType === 'LIST_REQUESTS') {
+      // Reconcile any freezes reported by the City (especially after a 504 BANK_TIMEOUT)
+      const listedRequests = Array.isArray(result.requests)
+        ? (result.requests as Array<Record<string, unknown>>)
+        : [];
+      for (const reqItem of listedRequests) {
+        const reqAcct = typeof reqItem.account_id === 'string' ? reqItem.account_id : '';
+        if (!reqAcct) continue;
+        const reqStatus = String(reqItem.status ?? '').toUpperCase();
+        const reqFreezeId = typeof reqItem.freeze_id === 'string' ? reqItem.freeze_id : null;
+        if (reqFreezeId || reqStatus === 'ACCEPTED' || reqStatus === 'ACTIVE' || reqStatus === 'PENDING') {
+          const normalizedStatus =
+            reqStatus === 'ACCEPTED' ? 'ACTIVE' : reqStatus === 'PENDING' ? 'STARTING' : reqStatus || 'ACTIVE';
+          records.upsertFreeze({
+            runId: event.run_id,
+            caseId,
+            freezeId: reqFreezeId,
+            bank: inferBankFromAccount(reqAcct),
+            accountId: reqAcct,
+            amount: Number(reqItem.amount ?? 0),
+            basis: typeof reqItem.basis === 'string' ? reqItem.basis : null,
+            status: normalizedStatus,
+            rejectReason: typeof reqItem.reason === 'string' ? reqItem.reason : null,
+          });
+        }
+      }
+
       const caseActions = records.getCaseActions(event.run_id, caseId);
       const timedOutRows = caseActions.filter((a) => Number(a.timed_out) === 1 && Number(a.reconciled) === 0);
       for (const row of timedOutRows) {
@@ -596,7 +675,9 @@ export class CaseEngine {
         ? [event.transfer.to_account]
         : [];
     records.updateCaseMeta(event.run_id, caseId, {
-      addBanks: [event.transfer.from_bank, event.transfer.to_bank].filter(Boolean),
+      addBanks: [event.transfer.from_bank, event.transfer.to_bank].filter(
+        (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
+      ),
       addSuspectAccounts: addSuspects,
       urgency: 'CRITICAL',
     });
@@ -654,7 +735,57 @@ export class CaseEngine {
     docs.applyRuleChange(event.run_id, event);
 
     for (const freezeId of event.freezes_under_review ?? []) {
-      const freezeRow = records.updateFreezeStatus(event.run_id, freezeId, 'UNDER_REVIEW');
+      let freezeRow = records.updateFreezeStatus(event.run_id, freezeId, 'UNDER_REVIEW');
+
+      // Fallback: if freeze was created prior to a restart/shift and isn't in SQLite yet, fetch from City API
+      if (!freezeRow) {
+        try {
+          const freezeInfo = await this.deps.cityClient.getFreeze(event.run_id, freezeId);
+          const allCases = records.getAllCasesInRun(event.run_id);
+          const matchedCase =
+            allCases.find((c) => {
+              const suspects = JSON.parse(c.suspect_accounts_json || '[]') as string[];
+              const victims = JSON.parse(c.victim_accounts_json || '[]') as string[];
+              return suspects.includes(freezeInfo.account_id) || victims.includes(freezeInfo.account_id);
+            }) ??
+            allCases.find((c) => {
+              const banks = JSON.parse(c.banks_json || '[]') as string[];
+              return banks.includes(event.bank);
+            });
+
+          if (!matchedCase) {
+            console.warn(
+              maskPhoneNumbers(
+                `[RULE_CHANGE] Freeze ${freezeId} (${freezeInfo.account_id}) under review has no matching local case in ${event.run_id}`,
+              ),
+            );
+            continue;
+          }
+
+          records.upsertFreeze({
+            runId: event.run_id,
+            caseId: matchedCase.case_id,
+            freezeId,
+            bank: freezeInfo.bank ?? inferBankFromAccount(freezeInfo.account_id),
+            accountId: freezeInfo.account_id,
+            amount: freezeInfo.amount,
+            basis: freezeInfo.basis ?? event.withdrawn ?? null,
+            kind: freezeInfo.kind ?? null,
+            status: 'UNDER_REVIEW',
+          });
+          freezeRow = records
+            .getCaseFreezes(event.run_id, matchedCase.case_id)
+            .find((f) => f.freeze_id === freezeId) ?? null;
+        } catch (err) {
+          console.warn(
+            maskPhoneNumbers(
+              `[RULE_CHANGE] Could not backfill freeze ${freezeId}: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+          continue;
+        }
+      }
+
       if (!freezeRow) continue;
       const caseId = String(freezeRow.case_id);
 
@@ -702,13 +833,28 @@ export class CaseEngine {
     const caseActions = records.getCaseActions(runId, caseId);
     const allSteps = records.getCaseSteps(runId, caseId);
     const notices = records.getActiveNoticesForBank(bank);
-    const corrections = records.getCorrectionsForBank(bank, 5);
+    const caseBanks = [...new Set([...(JSON.parse(caseRow.banks_json || '[]') as string[]), bank])];
+    const corrections = records.getCorrectionsForBanks(caseBanks, 10);
     const activeRules = docs.getActiveFreezeRules(runId, bank).slice(0, 8);
 
     // Offline deterministic fallback when LLM_API_KEY is not configured
     if (!llmClient.isConfigured) {
       await this.runDeterministicFallback(runId, caseId, bank, cityTs, userPrompt);
       return;
+    }
+
+    // Explicitly log applied officer corrections once per case (Optional Task #3 auditability)
+    if (corrections.length > 0 && !allSteps.some((s) => s.kind === 'APPLIED_CORRECTIONS')) {
+      records.addCaseStep({
+        runId,
+        caseId,
+        cityTs,
+        kind: 'APPLIED_CORRECTIONS',
+        result: `${corrections.length} correction(s) applied`,
+        reasoning: `Injected prior officer corrections into agent context: ${corrections
+          .map((c) => `#${c.id} (${c.bank_id}: ${c.why.slice(0, 80)})`)
+          .join('; ')}`,
+      });
     }
 
     const messagesSummary = caseMessages.length > 0
@@ -782,7 +928,7 @@ export class CaseEngine {
       `=== LIVE BANK NOTICES (${bank} — answer-only, NEVER authorize freezes) ===`,
       buildNoticeContext(notices),
       '',
-      `=== PAST OFFICER CORRECTIONS (${bank}) ===`,
+      `=== PAST OFFICER CORRECTIONS (${caseBanks.join(', ')}) ===`,
       buildCorrectionContext(corrections),
     ]
       .filter((line) => line !== undefined)
@@ -810,14 +956,19 @@ export class CaseEngine {
           temperature: 0.1,
         });
       } catch (err) {
+        const formatted = formatFetchError(err);
         records.addCaseStep({
           runId,
           caseId,
           cityTs,
           kind: 'LLM_ERROR',
           result: 'ERROR',
-          uncertainty: `LLM call failed: ${err instanceof Error ? err.message : String(err)}`,
+          uncertainty: `LLM call failed: ${formatted}`,
         });
+        if (isTransientLlmError(err)) {
+          // Rethrow so EventWorker retries with backoff instead of abandoning the case to fallback
+          throw err instanceof Error ? err : new Error(formatted);
+        }
         await this.runDeterministicFallback(runId, caseId, bank, cityTs, userPrompt);
         return;
       }

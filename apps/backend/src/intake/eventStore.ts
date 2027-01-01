@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { AppDatabase } from '../db/database.js';
 import type { IncomingEvent, StoredEventRow } from './types.js';
+import { maskPhoneNumbers } from '../records/privacy.js';
 
 export function computeDedupKey(runId: string, n: number, kind: string): string {
   return crypto.createHash('sha256').update(`${runId}|${n}|${kind}`).digest('hex');
@@ -57,15 +58,35 @@ export class EventStore {
   }
 
   markDone(id: number): void {
-    this.db
-      .prepare(`UPDATE events SET status = 'done', updated_at = ? WHERE id = ?`)
-      .run(new Date().toISOString(), id);
+    const row = this.db.prepare(`SELECT payload_json FROM events WHERE id = ?`).get(id) as
+      | { payload_json: string }
+      | undefined;
+    const maskedPayload = row ? maskPhoneNumbers(row.payload_json) : null;
+    if (maskedPayload !== null) {
+      this.db
+        .prepare(`UPDATE events SET status = 'done', payload_json = ?, updated_at = ? WHERE id = ?`)
+        .run(maskedPayload, new Date().toISOString(), id);
+    } else {
+      this.db
+        .prepare(`UPDATE events SET status = 'done', updated_at = ? WHERE id = ?`)
+        .run(new Date().toISOString(), id);
+    }
   }
 
   markIgnored(id: number, reason: string): void {
-    this.db
-      .prepare(`UPDATE events SET status = 'ignored', ignore_reason = ?, updated_at = ? WHERE id = ?`)
-      .run(reason, new Date().toISOString(), id);
+    const row = this.db.prepare(`SELECT payload_json FROM events WHERE id = ?`).get(id) as
+      | { payload_json: string }
+      | undefined;
+    const maskedPayload = row ? maskPhoneNumbers(row.payload_json) : null;
+    if (maskedPayload !== null) {
+      this.db
+        .prepare(`UPDATE events SET status = 'ignored', ignore_reason = ?, payload_json = ?, updated_at = ? WHERE id = ?`)
+        .run(maskPhoneNumbers(reason), maskedPayload, new Date().toISOString(), id);
+    } else {
+      this.db
+        .prepare(`UPDATE events SET status = 'ignored', ignore_reason = ?, updated_at = ? WHERE id = ?`)
+        .run(maskPhoneNumbers(reason), new Date().toISOString(), id);
+    }
   }
 
   requeue(id: number): void {

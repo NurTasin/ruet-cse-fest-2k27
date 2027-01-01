@@ -48,7 +48,27 @@ export interface LlmClientOptions {
   inputCostPerM?: number;
   outputCostPerM?: number;
   timeoutMs?: number;
+  retryDelaysMs?: number[];
   fetchImpl?: typeof fetch;
+}
+
+export function formatFetchError(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const cause = (err as { cause?: { code?: string; message?: string } }).cause;
+  if (cause && (cause.code || cause.message)) {
+    const detail = [cause.code, cause.message].filter(Boolean).join(': ');
+    return `${err.message} (${detail})`;
+  }
+  return err.message;
+}
+
+export function isTransientLlmError(err: unknown): boolean {
+  const msg = formatFetchError(err);
+  if (/LLM HTTP (400|401|403|404)\b/i.test(msg)) return false;
+  if (/LLM HTTP (429|5\d\d)\b/i.test(msg)) return true;
+  return /fetch failed|AbortError|aborted|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|UND_ERR_|socket hang up|timeout/i.test(
+    msg,
+  );
 }
 
 export interface ChatOptions {
@@ -95,6 +115,7 @@ export class LlmClient {
   private readonly inputCostPerM: number;
   private readonly outputCostPerM: number;
   private readonly timeoutMs: number;
+  private readonly retryDelaysMs: number[];
   private readonly fetchImpl: typeof fetch;
 
   constructor(opts: LlmClientOptions) {
@@ -106,6 +127,7 @@ export class LlmClient {
     this.inputCostPerM = opts.inputCostPerM ?? 0.14;
     this.outputCostPerM = opts.outputCostPerM ?? 0.28;
     this.timeoutMs = opts.timeoutMs ?? 45_000;
+    this.retryDelaysMs = opts.retryDelaysMs ?? [500, 1500, 3000, 6000];
     this.fetchImpl = opts.fetchImpl ?? fetch;
   }
 
@@ -134,8 +156,9 @@ export class LlmClient {
     try {
       let lastError: unknown = null;
 
+      const maxAttempts = this.retryDelaysMs.length + 1;
       for (const model of modelsToTry) {
-        for (let attempt = 0; attempt < 3; attempt++) {
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
           const payload: Record<string, unknown> = {
             model,
             messages,
@@ -152,9 +175,7 @@ export class LlmClient {
           const timer = setTimeout(() => controller.abort(), this.timeoutMs);
 
           try {
-            const url = this.baseUrl.endsWith('/v1')
-              ? `${this.baseUrl}/chat/completions`
-              : `${this.baseUrl}/chat/completions`;
+            const url = `${this.baseUrl}/chat/completions`;
             const res = await this.fetchImpl(url, {
               method: 'POST',
               headers: {
@@ -169,8 +190,8 @@ export class LlmClient {
             if (res.status === 429 || res.status >= 500) {
               const errText = await res.text().catch(() => '');
               lastError = new Error(`LLM HTTP ${res.status}: ${errText.slice(0, 300)}`);
-              if (attempt < 2) {
-                await new Promise((r) => setTimeout(r, 400 * 2 ** attempt));
+              if (attempt < maxAttempts - 1) {
+                await new Promise((r) => setTimeout(r, this.retryDelaysMs[attempt] ?? 1000));
                 continue;
               }
               break; // try fallback model
@@ -213,15 +234,18 @@ export class LlmClient {
           } catch (err) {
             clearTimeout(timer);
             lastError = err;
-            if (attempt < 2) {
-              await new Promise((r) => setTimeout(r, 350 * 2 ** attempt));
+            if (!isTransientLlmError(err)) {
+              throw err instanceof Error ? err : new Error(formatFetchError(err));
+            }
+            if (attempt < maxAttempts - 1) {
+              await new Promise((r) => setTimeout(r, this.retryDelaysMs[attempt] ?? 1000));
               continue;
             }
           }
         }
       }
 
-      throw lastError instanceof Error ? lastError : new Error(String(lastError));
+      throw new Error(formatFetchError(lastError));
     } finally {
       release();
     }

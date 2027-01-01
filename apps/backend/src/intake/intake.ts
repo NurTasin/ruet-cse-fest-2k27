@@ -11,7 +11,10 @@ export interface IntakeOptions {
 }
 
 export function verifyBearerKey(header: string | undefined, expectedKey: string): boolean {
-  if (!expectedKey) return true; // Allows unauthenticated local dev/tests when CITY_KEY unset
+  if (!expectedKey) {
+    // Fail closed in production; allow unauthenticated local dev/tests when CITY_KEY unset
+    return process.env.NODE_ENV !== 'production';
+  }
   if (!header || !header.startsWith('Bearer ')) return false;
   const provided = header.slice('Bearer '.length).trim();
   const a = Buffer.from(provided, 'utf8');

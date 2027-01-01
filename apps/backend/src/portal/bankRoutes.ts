@@ -7,6 +7,22 @@ import { inferBankFromAccount } from '../agent/tools.js';
 
 type BankRequest = FastifyRequest & { portalUser?: AuthenticatedUser };
 
+function redactForeignBankDetails(
+  text: string | null,
+  ownBank: string,
+  isCrossBank: boolean,
+): string | null {
+  if (!text || !isCrossBank) return text;
+  // Redact explicit balance figures tied to foreign-bank account IDs on cross-bank views
+  return text.replace(
+    /\b((?:BC|DW|NB|OH|SK)-\d{3,})\b([^\n.]{0,45}?\bbalance[:\s]*(?:Tk\.?|BDT)?\s*)([0-9,]+(?:\.[0-9]+)?)/gi,
+    (match, acctId: string, middle: string) => {
+      if (inferBankFromAccount(acctId) === ownBank) return match;
+      return `${acctId}${middle}[REDACTED_FOREIGN_BALANCE]`;
+    },
+  );
+}
+
 function caseInvolvesBank(
   db: AppDatabase,
   runId: string,
@@ -262,8 +278,8 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
         result: s.result,
         document_ids: JSON.parse(String(s.document_ids_json || '[]')),
         evidence_ids: JSON.parse(String(s.evidence_ids_json || '[]')),
-        reasoning: s.reasoning,
-        uncertainty: s.uncertainty,
+        reasoning: redactForeignBankDetails(s.reasoning ? String(s.reasoning) : null, bankId, isCrossBank),
+        uncertainty: redactForeignBankDetails(s.uncertainty ? String(s.uncertainty) : null, bankId, isCrossBank),
         llm_cost: Number(Number(s.llm_cost || 0).toFixed(6)),
       })),
       freezes: ownFreezes,

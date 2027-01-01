@@ -13,7 +13,7 @@ export async function closeCaseWithReport(params: {
   evidence?: string[];
   cityTs?: string | null;
   reasoning?: string;
-}): Promise<void> {
+}): Promise<Record<string, unknown>> {
   const { cityClient, records, runId, caseId, outcome } = params;
   const existingEvidence = records.getCaseEvidence(runId, caseId).map((e) => e.evidence_id);
   const evidence = [...new Set([...(params.evidence ?? []), ...existingEvidence])];
@@ -48,4 +48,5 @@ export async function closeCaseWithReport(params: {
     evidenceIds: evidence,
     reasoning: params.reasoning ?? safeBankReport,
   });
+  return apiRes;
 }

@@ -63,6 +63,7 @@ export async function replyToCaselessMessage(params: {
     toBank: event.bank,
     body: replyText,
     result: `CASELESS_REPLY:${reason}`,
+    llmCost,
   });
 
   return { replyText, llmCost };

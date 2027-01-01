@@ -123,7 +123,8 @@ CREATE TABLE IF NOT EXISTS replies (
   to_bank TEXT,
   body TEXT NOT NULL,
   sent_at TEXT NOT NULL,
-  result TEXT
+  result TEXT,
+  llm_cost REAL NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_replies_run ON replies (run_id);

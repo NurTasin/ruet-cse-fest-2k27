@@ -82,6 +82,14 @@ export interface MessageRowInput {
   cityTs?: string | null;
 }
 
+export function filterRealBanks(banks: string[]): string[] {
+  return [...new Set(banks.filter((b) => {
+    if (!b) return false;
+    const upper = b.toUpperCase();
+    return upper !== 'CASH' && upper !== 'UNKNOWN';
+  }))];
+}
+
 function mergeUnique(existingJson: string | null | undefined, incoming: string[]): string {
   const arr: string[] = existingJson ? (JSON.parse(existingJson) as string[]) : [];
   const set = new Set(arr);
@@ -257,7 +265,7 @@ export class RecordsService {
         JSON.stringify([...new Set(params.callerIds ?? [])]),
         JSON.stringify([...new Set(params.messageIds ?? [])]),
         JSON.stringify([...new Set(params.victimAccounts ?? [])]),
-        JSON.stringify([...new Set(params.banks ?? [])]),
+        JSON.stringify(filterRealBanks(params.banks ?? [])),
         params.urgency ?? 'NORMAL',
       );
     return this.getCase(params.runId, params.caseId)!;
@@ -302,9 +310,9 @@ export class RecordsService {
     if (!existing) return;
 
     const banksJson = patch.addBanks
-      ? mergeUnique(existing.banks_json, patch.addBanks)
+      ? mergeUnique(existing.banks_json, filterRealBanks(patch.addBanks))
       : existing.banks_json;
-    const banksArr = JSON.parse(banksJson) as string[];
+    const banksArr = filterRealBanks(JSON.parse(banksJson) as string[]);
     const crossBankReason =
       patch.crossBankReason ??
       existing.cross_bank_reason ??
@@ -721,11 +729,12 @@ export class RecordsService {
     toBank?: string | null;
     body: string;
     result?: string;
+    llmCost?: number;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO replies (run_id, case_id, message_id, to_caller, to_bank, body, sent_at, result)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO replies (run_id, case_id, message_id, to_caller, to_bank, body, sent_at, result, llm_cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         params.runId,
@@ -736,6 +745,7 @@ export class RecordsService {
         maskPhoneNumbers(params.body),
         new Date().toISOString(),
         params.result ?? 'SENT',
+        Number(params.llmCost ?? 0),
       );
   }
 
@@ -749,14 +759,22 @@ export class RecordsService {
 
   // --- Officer Corrections (Optional Task #3) ---
 
-  getCorrectionsForBank(bank: string, limit = 10): Array<{ id: number; case_id: string; officer: string; marked_wrong: number; why: string; at: string }> {
+  getCorrectionsForBank(bank: string, limit = 10): Array<{ id: number; bank_id: string; case_id: string; officer: string; marked_wrong: number; why: string; at: string }> {
+    return this.getCorrectionsForBanks([bank], limit);
+  }
+
+  getCorrectionsForBanks(banks: string[], limit = 10): Array<{ id: number; bank_id: string; case_id: string; officer: string; marked_wrong: number; why: string; at: string }> {
+    const clean = filterRealBanks(banks);
+    if (clean.length === 0) return [];
+    const placeholders = clean.map(() => '?').join(',');
     return this.db
       .prepare(
-        `SELECT id, case_id, officer, marked_wrong, why, at
-         FROM corrections WHERE bank_id = ? ORDER BY id DESC LIMIT ?`,
+        `SELECT id, bank_id, case_id, officer, marked_wrong, why, at
+         FROM corrections WHERE bank_id IN (${placeholders}) ORDER BY id DESC LIMIT ?`,
       )
-      .all(bank, limit) as Array<{
+      .all(...clean, limit) as Array<{
       id: number;
+      bank_id: string;
       case_id: string;
       officer: string;
       marked_wrong: number;

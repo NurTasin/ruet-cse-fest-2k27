@@ -11,6 +11,7 @@ import type { RecordsService } from '../records/records.js';
 import type { DocumentService } from './docs.js';
 import type { LlmClient } from './llm.js';
 import { extractPdfClaims } from './vision.js';
+import { closeCaseWithReport } from '../cases/close.js';
 
 export const AGENT_TOOLS: ToolDefinition[] = [
   {
@@ -169,7 +170,9 @@ export async function executeAgentTool(
         const tx = await cityClient.getTransfer(runId, ref);
         records.cacheTransfer(runId, tx);
         records.addEvidence(runId, caseId, tx.ref, 'TRACE', `${tx.from_account} -> ${tx.to_account} (${tx.amount} Tk)`);
-        const addBanks = [tx.from_bank, tx.to_bank].filter(Boolean);
+        const addBanks = [tx.from_bank, tx.to_bank].filter(
+          (b) => Boolean(b) && b !== 'CASH' && b !== 'UNKNOWN',
+        );
         const addSuspects = tx.to_account && tx.to_account !== 'CASH' ? [tx.to_account] : [];
         records.updateCaseMeta(runId, caseId, { addBanks, addSuspectAccounts: addSuspects });
         records.addCaseStep({
@@ -217,16 +220,17 @@ export async function executeAgentTool(
         const refs: string[] = [];
         for (const item of res.transfers) {
           refs.push(item.ref);
-          if (item.other && item.other_bank) {
+          if (item.other && (item.other_bank || item.other === 'CASH')) {
+            const otherBank = item.other === 'CASH' ? 'CASH' : item.other_bank!;
             records.cacheTransfer(runId, {
               ref: item.ref,
               at: item.at,
               amount: item.amount,
               memo: item.memo ?? '',
               from_account: item.dir === 'OUT' ? accountId : item.other,
-              from_bank: item.dir === 'OUT' ? inferBankFromAccount(accountId) : item.other_bank,
+              from_bank: item.dir === 'OUT' ? inferBankFromAccount(accountId) : otherBank,
               to_account: item.dir === 'OUT' ? item.other : accountId,
-              to_bank: item.dir === 'OUT' ? item.other_bank : inferBankFromAccount(accountId),
+              to_bank: item.dir === 'OUT' ? otherBank : inferBankFromAccount(accountId),
             });
           }
         }
@@ -396,33 +400,17 @@ export async function executeAgentTool(
         const messageToCaller = String(args.message_to_caller ?? '');
         const reportToBank = String(args.report_to_bank ?? '');
         const evidence = Array.isArray(args.evidence) ? args.evidence.map(String) : [];
-        const existingEv = records.getCaseEvidence(runId, caseId).map((e) => e.evidence_id);
-        const mergedEv = [...new Set([...evidence, ...existingEv])];
 
-        const apiRes = await cityClient.closeCase(runId, caseId, {
+        const apiRes = await closeCaseWithReport({
+          cityClient,
+          records,
+          runId,
+          caseId,
           outcome,
-          message_to_caller: messageToCaller,
-          report_to_bank: reportToBank,
-          evidence: mergedEv,
-        });
-        records.closeCase(runId, caseId, outcome, cityTs ?? new Date().toISOString());
-        records.recordReply({
-          runId,
-          caseId,
-          body: messageToCaller,
-          result: `CASE_CLOSED:${outcome}`,
-        });
-        records.addCaseStep({
-          runId,
-          caseId,
+          messageToCaller,
+          reportToBank,
+          evidence,
           cityTs,
-          kind: 'CLOSE_CASE',
-          tool: 'closeCase',
-          input: { outcome, evidence: mergedEv },
-          output: apiRes,
-          result: outcome,
-          evidenceIds: mergedEv,
-          reasoning: reportToBank,
         });
         return { output: apiRes, closed: true };
       }
@@ -466,15 +454,20 @@ function buildActionPayload(actionType: string, args: Record<string, unknown>): 
         type: 'SEND_CODE',
         account_id: String(args.account_id),
       };
-    case 'REQUEST_FREEZE':
+    case 'REQUEST_FREEZE': {
+      const amount = Math.round(Number(args.amount));
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error(`Invalid REQUEST_FREEZE amount (${String(args.amount)}): must be a positive whole number.`);
+      }
       return {
         type: 'REQUEST_FREEZE',
         account_id: String(args.account_id),
-        amount: Math.round(Number(args.amount)),
+        amount,
         basis: String(args.basis),
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
         ...(args.channel ? { channel: String(args.channel) } : {}),
       };
+    }
     case 'CONFIRM_FREEZE':
       return {
         type: 'CONFIRM_FREEZE',
@@ -489,13 +482,18 @@ function buildActionPayload(actionType: string, args: Record<string, unknown>): 
         reason: String(args.reason ?? 'Verified innocent account'),
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
       };
-    case 'ESCALATE':
+    case 'ESCALATE': {
+      const amount = Math.round(Number(args.amount));
+      if (!Number.isFinite(amount) || amount <= 0) {
+        throw new Error(`Invalid ESCALATE amount (${String(args.amount)}): must be a positive whole number.`);
+      }
       return {
         type: 'ESCALATE',
         account_id: String(args.account_id),
-        amount: Math.round(Number(args.amount)),
+        amount,
         evidence: Array.isArray(args.evidence) ? args.evidence.map(String) : [],
       };
+    }
     case 'LIST_REQUESTS':
     default:
       return { type: 'LIST_REQUESTS' };
