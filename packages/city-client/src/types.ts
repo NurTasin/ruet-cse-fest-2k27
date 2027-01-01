@@ -379,7 +379,9 @@ export type ActionResult =
 
 export interface ActionStatusResponse {
   action_id: string;
+  case_id?: string;
   type: ActionType;
+  started_at?: string;
   ready_at: string;
   result: ActionResult | null;
 }

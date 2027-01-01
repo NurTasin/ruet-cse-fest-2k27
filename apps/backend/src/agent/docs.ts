@@ -41,11 +41,15 @@ export interface SelectedFreezeRule {
   requirements: FreezeRequirements;
   evidenceRequired: string[];
   channel?: 'NIGHT';
+  channelNote?: string;
 }
+
+const VALID_ISSUERS = new Set(['BCB', 'DOEL', 'NEON', 'OHB', 'SKY', 'CITY']);
+const BANK_ISSUERS = new Set(['BCB', 'DOEL', 'NEON', 'OHB', 'SKY']);
 
 function inferBank(issuer: string): string | null {
   const upper = issuer.toUpperCase();
-  if (['BCB', 'DOEL', 'NEON', 'OHB', 'SKY'].includes(upper)) return upper;
+  if (BANK_ISSUERS.has(upper)) return upper;
   return null;
 }
 
@@ -75,18 +79,38 @@ export function extractRuleMetadata(doc: BankDocument, bodyText: string): {
   const normalizedBody = normalizeBanglaDigits(bodyText || '');
   const text = `${doc.title || ''}\n${normalizedBody}`.toLowerCase();
 
-  // Require real freeze/fraud-rule language (avoid false positives from bare "hold", "limit", or "directive")
+  // CN-01 Sec 1: Only the 5 banks and City Banking Office issue valid rules
+  if (!VALID_ISSUERS.has(doc.issuer.toUpperCase())) {
+    return {
+      topic: 'UNAUTHORIZED',
+      requirements: {
+        allowsFreeze: false,
+        allowsTempFreeze: false,
+        isNightRule: false,
+        maxAmountWithoutEscalation: null,
+        maxAmountWithoutPoliceReport: null,
+        requiresStatement: false,
+        requiresTrace: false,
+        requiresAccountCheck: false,
+        requiresApproval: false,
+        requiresPoliceReport: false,
+      },
+      evidenceRequired: [],
+    };
+  }
+
+  // Require real freeze/fraud-rule language (avoid false positives from non-freeze manuals/policies)
   const explicitNonFreezeTitle =
-    /\b(?:schedule of charges|queue tokens?|branch hours|app|cashback|service point|loan guide|insurance claims|card services|account opening|closing the branch books|semester fees|handing over chats|writing names|signboard)\b|চার্জের তালিকা|সার্ভিস পয়েন্ট|নববর্ষ|ঈদের সময়সূচি|অ্যাপের নতুন|লেনদেনের নতুন খাতা|এজেন্টের সাইনবোর্ড/i.test(
+    /(?:\b(?:schedule of charges|queue tokens?|branch hours|app|cashback|service point|loan guide|insurance claims|card services|card regulations|card guide|account opening|account terms|privacy manual|limits on|cash limits|how to complain|closing the branch books|semester fees|handing over chats|writing names|signboard|dormant|deceased|court-held|complaints|merchant and payroll|terms and conditions|neon cards|neon terms|opening an account)\b|\blimits:)|চার্জের তালিকা|সার্ভিস পয়েন্ট|নববর্ষ|ঈদের সময়সূচি|অ্যাপের নতুন|লেনদেনের নতুন খাতা|এজেন্টের সাইনবোর্ড|ওয়ালেট খোলার|লেনদেন ও জমার সীমা|অভিযোগ নেওয়ার|দোকান, এজেন্ট ও বেতন|ওয়ালেট ব্যবহারের শর্ত|হিসাব খোলার|নিষ্ক্রিয় হিসাব|মৃত গ্রাহকের|আদালতের আদেশে/i.test(
       titleLower,
     );
   const mentionsFreeze =
     !explicitNonFreezeTitle &&
-    /\bfreeze(?:s|d|ing)?\b|ফ্রিজ|অস্থায়ী\s*ফ্রিজ|fast\s*freeze|emergency\s*directive|fraud\s*desk|customer\s*protection\s*manual|partner\s*guide\s*to\s*fraud/i.test(
+    /\bfreeze(?:s|d|ing)?\b|ফ্রিজ|অস্থায়ী\s*ফ্রিজ|fast\s*freeze|fraud\s*desk|customer\s*protection\s*manual|partner\s*guide\s*to\s*fraud/i.test(
       text,
     );
   const isNightRule =
-    /\bnight\b|after\s*hours|রাতে|নাইট|22:00|23:00|emergency directive/i.test(text);
+    /channel[^\n.]{0,30}night|রাতের\s*ডেস্কে|রাতের\s*অনুরোধ|23:30/i.test(text);
   const allowsTempFreeze =
     /\btemporary\b|অস্থায়ী|temp\b|fast freeze/i.test(text);
   const requiresPoliceReport =
@@ -271,58 +295,146 @@ export class DocumentService {
     return all.filter((d) => set.has(d.issuer.toUpperCase()) || (d.bank && set.has(d.bank.toUpperCase())));
   }
 
-  getActiveDocsForBank(runId: string, bank: string): IndexedDocumentRow[] {
+  getActiveDocsForBank(runId: string, bank: string, asOfDate?: string): IndexedDocumentRow[] {
     const relevant = this.getMergedDocsForRun(runId).filter((doc) => {
       const upper = doc.issuer.toUpperCase();
-      return (
-        upper === bank.toUpperCase() ||
-        upper === 'CITY' ||
-        upper.includes('FRAUD CONTROL') ||
-        upper.includes('COUNCIL')
-      );
+      if (!VALID_ISSUERS.has(upper)) return false;
+      return upper === bank.toUpperCase() || upper === 'CITY';
+    });
+
+    const inForce = relevant.filter((doc) => {
+      if (doc.withdrawn_at) return false;
+      if (asOfDate && doc.effective && doc.effective > asOfDate) return false;
+      return true;
     });
 
     const replacedIds = new Set<string>();
-    for (const doc of relevant) {
-      if (doc.replaces && !doc.withdrawn_at) {
+    const enReplaceRe =
+      /(?:replaces(?:\s+section\s+\d+\s+of)?|ends\s+the\s+trial\s+under|supersedes)\s+\*{0,2}((?:BC|DW|NB|OH|SK)-[A-Z]\d{2})\*{0,2}/gi;
+    const bnReplaceRe =
+      /\*{0,2}((?:BC|DW|NB|OH|SK)-[A-Z]\d{2})\*{0,2}\s*(?:বাতিল|এর\s*১\s*নম্বর\s*অংশের\s*জায়গায়|এর\s*পরীক্ষামূলক\s*নিয়মের\s*জায়গায়)/gi;
+
+    for (const doc of inForce) {
+      if (doc.replaces) {
         replacedIds.add(doc.replaces);
+      }
+      if (doc.issuer.toUpperCase() === bank.toUpperCase()) {
+        const body = doc.body_text ?? '';
+        for (const re of [enReplaceRe, bnReplaceRe]) {
+          re.lastIndex = 0;
+          let m: RegExpExecArray | null;
+          while ((m = re.exec(body)) !== null) {
+            const oldId = m[1].toUpperCase();
+            if (oldId !== doc.doc_id.toUpperCase()) {
+              replacedIds.add(oldId);
+            }
+          }
+        }
       }
     }
 
-    return relevant.filter((doc) => !doc.withdrawn_at && !replacedIds.has(doc.doc_id));
+    return inForce.filter((doc) => !replacedIds.has(doc.doc_id));
   }
 
-  getActiveFreezeRules(runId: string, bank: string): SelectedFreezeRule[] {
-    const active = this.getActiveDocsForBank(runId, bank);
-    const rules: SelectedFreezeRule[] = [];
+  getActiveFreezeRules(runId: string, bank: string, asOfDate?: string): SelectedFreezeRule[] {
+    const bankUpper = bank.toUpperCase();
+    const active = this.getActiveDocsForBank(runId, bankUpper, asOfDate).filter(
+      (doc) => doc.issuer.toUpperCase() === bankUpper,
+    );
+
+    const citeTargetReEn =
+      /(?:cite|give)\s+\*{0,2}((?:BC|DW|NB|OH|SK)-[A-Z]\d{2})\*{0,2}\s+(?:as\s+the\s+basis|in\s+every\s+request)/i;
+    const citeTargetReBn = /ভিত্তি\s*হিসেবে\s*\*{0,2}((?:BC|DW|NB|OH|SK)-[A-Z]\d{2})\*{0,2}/i;
+
+    const nightNotesByTarget = new Map<string, string>();
+    const modifierDocIds = new Set<string>();
 
     for (const doc of active) {
       const reqs = JSON.parse(doc.freeze_requirements_json || '{}') as FreezeRequirements;
+      if (!reqs.isNightRule) continue;
+      const body = doc.body_text ?? '';
+      const m = citeTargetReEn.exec(body) ?? citeTargetReBn.exec(body);
+      const targetId = m ? m[1].toUpperCase() : null;
+      if (targetId && targetId !== doc.doc_id.toUpperCase()) {
+        modifierDocIds.add(doc.doc_id);
+        nightNotesByTarget.set(
+          targetId,
+          `Use channel='NIGHT' at/after 23:30 until 06:00 (per ${doc.doc_id}); omit channel before 23:30; still cite ${targetId} as basis.`,
+        );
+      }
+    }
+
+    const rules: SelectedFreezeRule[] = [];
+    const docMeta = new Map<string, { effective: string; isCircular: boolean }>();
+
+    for (const doc of active) {
+      if (modifierDocIds.has(doc.doc_id)) continue;
+      const reqs = JSON.parse(doc.freeze_requirements_json || '{}') as FreezeRequirements;
       if (!reqs.allowsFreeze) continue;
+      const channelNote = nightNotesByTarget.get(doc.doc_id.toUpperCase());
+      const hasNight = Boolean(channelNote) || reqs.isNightRule;
       rules.push({
         docId: doc.doc_id,
         title: doc.title || doc.doc_id,
         issuer: doc.issuer,
         requirements: reqs,
         evidenceRequired: JSON.parse(doc.evidence_required_json || '[]') as string[],
-        channel: reqs.isNightRule ? 'NIGHT' : undefined,
+        channel: hasNight ? 'NIGHT' : undefined,
+        ...(channelNote ? { channelNote } : {}),
+      });
+      docMeta.set(doc.doc_id, {
+        effective: doc.effective || '',
+        isCircular: /-C\d+/i.test(doc.doc_id),
       });
     }
 
-    // Prefer bank-specific active rules sorted newest effective first, then council/emergency directives
+    // CN-01 Sec 3: Circulars (-C) before Manuals (-M), then later effective date, then docId descending
     return rules.sort((a, b) => {
-      const aBankMatch = a.issuer.toUpperCase() === bank.toUpperCase() ? 1 : 0;
-      const bBankMatch = b.issuer.toUpperCase() === bank.toUpperCase() ? 1 : 0;
-      if (aBankMatch !== bBankMatch) return bBankMatch - aBankMatch;
+      const am = docMeta.get(a.docId)!;
+      const bm = docMeta.get(b.docId)!;
+      if (am.isCircular !== bm.isCircular) return am.isCircular ? -1 : 1;
+      if (am.effective !== bm.effective) return bm.effective.localeCompare(am.effective);
       return b.docId.localeCompare(a.docId);
     });
   }
 
-  selectFreezeRule(runId: string, bank: string, preferNight = false): SelectedFreezeRule | null {
-    const rules = this.getActiveFreezeRules(runId, bank);
+  getRelevantInfoDocsForBank(
+    runId: string,
+    bank: string,
+    queryText: string,
+    limit = 4,
+  ): IndexedDocumentRow[] {
+    const bankUpper = bank.toUpperCase();
+    const candidates = this.getMergedDocsForRun(runId).filter((doc) => {
+      const upper = doc.issuer.toUpperCase();
+      return VALID_ISSUERS.has(upper) && (upper === bankUpper || upper === 'CITY') && !doc.withdrawn_at;
+    });
+    const tokens = normalizeBanglaDigits(queryText || '')
+      .toLowerCase()
+      .split(/[\s,.;:!?()'"/\\]+/)
+      .filter((t) => t.length >= 3);
+    if (tokens.length === 0) return [];
+
+    const scored = candidates
+      .map((doc) => {
+        const hay = `${doc.doc_id} ${doc.title ?? ''} ${doc.body_text ?? ''}`.toLowerCase();
+        let score = doc.issuer.toUpperCase() === bankUpper ? 1 : 0;
+        for (const tok of tokens) {
+          if (hay.includes(tok)) score += tok.length >= 5 ? 3 : 2;
+        }
+        return { doc, score };
+      })
+      .filter((x) => x.score >= 3)
+      .sort((a, b) => b.score - a.score || (b.doc.effective || '').localeCompare(a.doc.effective || ''));
+
+    return scored.slice(0, limit).map((x) => x.doc);
+  }
+
+  selectFreezeRule(runId: string, bank: string, preferNight = false, asOfDate?: string): SelectedFreezeRule | null {
+    const rules = this.getActiveFreezeRules(runId, bank, asOfDate);
     if (rules.length === 0) return null;
     if (preferNight) {
-      const nightRule = rules.find((r) => r.requirements.isNightRule);
+      const nightRule = rules.find((r) => r.channel === 'NIGHT' || r.requirements.isNightRule);
       if (nightRule) return nightRule;
     }
     return rules[0];

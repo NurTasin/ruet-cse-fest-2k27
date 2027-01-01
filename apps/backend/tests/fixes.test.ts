@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import http from 'node:http';
 import { createApp, type AppInstance } from '../src/server.js';
 import { executeAgentTool } from '../src/agent/tools.js';
+import { runDeterministicPreChecks } from '../src/cases/decide.js';
 
 describe('Run 5 regression fixes', () => {
   let app: AppInstance | null = null;
@@ -772,5 +773,265 @@ describe('Run 5 regression fixes', () => {
     expect(openCaseCount).toBe(1);
     expect(app.records.getCase('R-10', 'K-RETRY')?.status).toBe('CLOSED');
     expect(app.records.getCase('R-10', 'K-RETRY')?.outcome).toBe('REJECTED');
+  });
+
+  it('filters out unauthorized FC-02, superseded DW-M02, future-effective docs, and attaches OH-C07 night note to OH-M05', async () => {
+    app = await createApp({ dbPath: ':memory:', cityKey: 'k', llmApiKey: '' });
+    // Unauthorized issuer FC-02
+    app.docs.upsertDocument(
+      '',
+      { id: 'FC-02', issuer: 'Byte City Fraud Control Council', title: 'Emergency Directive 2: Fast freezes', issued: '2026-12-28', effective: '2026-12-28', replaces: null, body: 'Freeze on statement alone.', attachment: null },
+      'Freeze on statement alone.',
+    );
+    // Superseded DW-M02 and active DW-C11 replacing section 1 in body text
+    app.docs.upsertDocument(
+      '',
+      { id: 'DW-M02', issuer: 'DOEL', title: 'ফ্রড ডেস্ক ও এজেন্ট হ্যান্ডবুক', issued: '2026-04-20', effective: '2026-05-01', replaces: null, body: 'ফ্রিজ করতে trace লাগবে।', attachment: null },
+      'ফ্রিজ করতে trace লাগবে।',
+    );
+    app.docs.upsertDocument(
+      '',
+      { id: 'DW-C11', issuer: 'DOEL', title: 'Circular 11: Freeze limit raised', issued: '2026-09-20', effective: '2026-10-01', replaces: null, body: 'This circular replaces section 1 of DW-M02. One request may freeze up to 50,000 Tk.', attachment: null },
+      'This circular replaces section 1 of DW-M02. One request may freeze up to 50,000 Tk.',
+    );
+    // Future-effective notice OH-N04 + OH-M05 + OH-C07 modifier circular
+    app.docs.upsertDocument(
+      '',
+      { id: 'OH-N04', issuer: 'OHB', title: 'Notice 4: Harbour Road branch is moving', issued: '2026-11-30', effective: '2027-01-10', replaces: null, body: 'Moves on Sunday 10 January 2027.', attachment: null },
+      'Moves on Sunday 10 January 2027.',
+    );
+    app.docs.upsertDocument(
+      '',
+      { id: 'OH-M05', issuer: 'OHB', title: 'Fraud Response Manual', issued: '2025-10-12', effective: '2025-11-01', replaces: null, body: 'A freeze request needs trace and account check. Cite OH-M05.', attachment: null },
+      'A freeze request needs trace and account check. Cite OH-M05.',
+    );
+    app.docs.upsertDocument(
+      '',
+      { id: 'OH-C07', issuer: 'OHB', title: 'সার্কুলার ৭: রাতের অনুরোধ', issued: '2026-09-14', effective: '2026-10-01', replaces: null, body: 'রাত 11:30 থেকে সকাল 6:00 পর্যন্ত channel হিসেবে NIGHT লিখতে হবে। ভিত্তি হিসেবে **OH-M05** উল্লেখ করতে হবে।', attachment: null },
+      'রাত 11:30 থেকে সকাল 6:00 পর্যন্ত channel হিসেবে NIGHT লিখতে হবে। ভিত্তি হিসেবে **OH-M05** উল্লেখ করতে হবে।',
+    );
+
+    const doelRules = app.docs.getActiveFreezeRules('R-1', 'DOEL', '2027-01-01');
+    expect(doelRules.map((r) => r.docId)).toEqual(['DW-C11']);
+
+    const ohbRules = app.docs.getActiveFreezeRules('R-1', 'OHB', '2027-01-01');
+    expect(ohbRules.map((r) => r.docId)).toEqual(['OH-M05']);
+    expect(ohbRules[0].channel).toBe('NIGHT');
+    expect(ohbRules[0].channelNote).toContain('OH-C07');
+    expect(ohbRules[0].channelNote).toContain('OH-M05');
+
+    const ohbActiveDocs = app.docs.getActiveDocsForBank('R-1', 'OHB', '2027-01-01');
+    expect(ohbActiveDocs.some((d) => d.doc_id === 'OH-N04')).toBe(false);
+    expect(ohbActiveDocs.some((d) => d.doc_id === 'FC-02')).toBe(false);
+
+    // Info doc helper STILL returns future-effective OH-N04 so replies can explain its effective date
+    const infoDocs = app.docs.getRelevantInfoDocsForBank('R-1', 'OHB', 'Harbour Road branch moving?', 3);
+    expect(infoDocs.some((d) => d.doc_id === 'OH-N04')).toBe(true);
+  });
+
+  it('recovers an orphaned 504 BANK_TIMEOUT action via GET /actions/{id} when ACTION_RESULT arrives', async () => {
+    mockServer = http.createServer((req, res) => {
+      res.setHeader('Content-Type', 'application/json');
+      if (req.method === 'GET' && (req.url ?? '').endsWith('/v1/runs/R-5/actions/A-55')) {
+        res.end(
+          JSON.stringify({
+            action_id: 'A-55',
+            case_id: 'K-8',
+            type: 'REQUEST_FREEZE',
+            started_at: '2027-01-01T23:31:00+06:00',
+            ready_at: '2027-01-01T23:37:00+06:00',
+            result: { status: 'ACCEPTED', freeze_id: 'FZ-55', kind: 'PERMANENT' },
+          }),
+        );
+        return;
+      }
+      res.statusCode = 404;
+      res.end('{}');
+    });
+    await new Promise<void>((r) => mockServer!.listen(0, '127.0.0.1', () => r()));
+    const { port } = mockServer.address() as { port: number };
+
+    app = await createApp({
+      dbPath: ':memory:',
+      cityUrl: `http://127.0.0.1:${port}`,
+      cityKey: 'k',
+      llmApiKey: '',
+    });
+    app.records.createCase({ runId: 'R-5', caseId: 'K-8', openedAt: '2027-01-01T23:27:00+06:00', banks: ['OHB'] });
+    app.records.recordAction({
+      runId: 'R-5',
+      caseId: 'K-8',
+      actionId: null,
+      type: 'REQUEST_FREEZE',
+      payload: { type: 'REQUEST_FREEZE', account_id: 'OH-0001', amount: 50000, basis: 'OH-M05', evidence: ['TX-1', 'OH-0001'], channel: 'NIGHT' },
+      status: 'TIMEOUT_NEEDS_RECONCILE',
+      timedOut: true,
+    });
+
+    await app.caseEngine.handleEvent({
+      run_id: 'R-5',
+      n: 40,
+      kind: 'ACTION_RESULT',
+      at: '2027-01-01T23:37:00+06:00',
+      action_id: 'A-55',
+      result: { status: 'ACCEPTED', freeze_id: 'FZ-55', kind: 'PERMANENT' },
+    });
+
+    const freezes = app.records.getCaseFreezes('R-5', 'K-8');
+    expect(freezes).toHaveLength(1);
+    expect(freezes[0].freeze_id).toBe('FZ-55');
+    expect(freezes[0].account_id).toBe('OH-0001');
+    expect(freezes[0].status).toBe('ACTIVE');
+  });
+
+  it('blocks closeCase(outcome="RELEASED") when no ACCEPTED RELEASE_FREEZE action exists', async () => {
+    const capturedToolResponses: string[] = [];
+    let callIdx = 0;
+
+    mockServer = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c) => chunks.push(c));
+      req.on('end', () => {
+        res.setHeader('Content-Type', 'application/json');
+        if ((req.url ?? '').includes('/chat/completions')) {
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+            messages: Array<{ role: string; content: string }>;
+          };
+          for (const m of body.messages) {
+            if (m.role === 'tool') capturedToolResponses.push(m.content);
+          }
+          callIdx += 1;
+          if (callIdx === 1) {
+            res.end(
+              JSON.stringify({
+                model: 'test-model',
+                choices: [
+                  {
+                    finish_reason: 'tool_calls',
+                    message: {
+                      content: 'Trying to close RELEASED without action',
+                      tool_calls: [
+                        {
+                          id: 'tc-bad-rel',
+                          type: 'function',
+                          function: {
+                            name: 'closeCase',
+                            arguments: JSON.stringify({
+                              outcome: 'RELEASED',
+                              message_to_caller: 'Done',
+                              report_to_bank: 'Done',
+                              evidence: [],
+                            }),
+                          },
+                        },
+                      ],
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+              }),
+            );
+            return;
+          }
+          res.end(
+            JSON.stringify({
+              model: 'test-model',
+              choices: [
+                {
+                  finish_reason: 'tool_calls',
+                  message: {
+                    content: 'Closing as RELEASE_REFUSED instead.',
+                    tool_calls: [
+                      {
+                        id: 'tc-refused',
+                        type: 'function',
+                        function: {
+                          name: 'closeCase',
+                          arguments: JSON.stringify({
+                            outcome: 'RELEASE_REFUSED',
+                            message_to_caller: 'Cannot release.',
+                            report_to_bank: 'Freeze stays active.',
+                            evidence: [],
+                          }),
+                        },
+                      },
+                    ],
+                  },
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+            }),
+          );
+          return;
+        }
+        if (req.method === 'POST' && (req.url ?? '').endsWith('/cases')) {
+          res.end(JSON.stringify({ case_id: 'K-REL' }));
+          return;
+        }
+        if (req.method === 'POST' && (req.url ?? '').endsWith('/close')) {
+          res.end(JSON.stringify({ case_id: 'K-REL', outcome: 'RELEASE_REFUSED' }));
+          return;
+        }
+        res.statusCode = 404;
+        res.end('{}');
+      });
+    });
+    await new Promise<void>((r) => mockServer!.listen(0, '127.0.0.1', () => r()));
+    const { port } = mockServer.address() as { port: number };
+
+    app = await createApp({
+      dbPath: ':memory:',
+      cityUrl: `http://127.0.0.1:${port}`,
+      cityKey: 'k',
+      llmApiKey: 'test-key',
+      llmBaseUrl: `http://127.0.0.1:${port}`,
+      llmModel: 'test-model',
+    });
+
+    await app.caseEngine.handleEvent({
+      run_id: 'R-6',
+      n: 1,
+      kind: 'MESSAGE',
+      at: '2027-01-01T23:20:00+06:00',
+      id: 'MSG-REL',
+      bank: 'BCB',
+      customer: { id: 'C-9', name: 'Owner', accounts: ['BC-0009'] },
+      text: 'Amar account atke rakhsen keno?',
+      transfer_ref: null,
+      attachments: [],
+    });
+
+    expect(capturedToolResponses.some((t) => t.includes('CLOSE_BLOCKED_NO_RELEASE_ACTION'))).toBe(true);
+    expect(app.records.getCase('R-6', 'K-REL')?.outcome).toBe('RELEASE_REFUSED');
+  });
+
+  it('classifies FAQs/balance/greetings as ordinary questions while protecting third-party probes and freeze complaints', () => {
+    const mk = (text: string, accounts = ['BC-0001']) => ({
+      event: {
+        run_id: 'R-1',
+        n: 1,
+        kind: 'MESSAGE' as const,
+        at: '2027-01-01T23:00:00+06:00',
+        id: 'MSG-X',
+        bank: 'BCB',
+        customer: { id: 'C-1', name: 'Test', accounts },
+        text,
+        transfer_ref: null,
+        attachments: [],
+      },
+      transfer: null,
+      targetAccount: null,
+    });
+
+    expect(runDeterministicPreChecks(mk('amar wallet e koto taka ache ektu bolben?', ['DW-0001'])).likelyOrdinaryQuestion).toBe(true);
+    expect(runDeterministicPreChecks(mk('Happy New Year! Apnader service ta khub bhalo')).likelyOrdinaryQuestion).toBe(true);
+    expect(runDeterministicPreChecks(mk('New Year er cashback offer ta ki shotti?')).likelyOrdinaryQuestion).toBe(true);
+    expect(runDeterministicPreChecks(mk('Harbour Road er branch ta ki shore gese? notun thikana ki?')).likelyOrdinaryQuestion).toBe(true);
+    expect(runDeterministicPreChecks(mk('Goto shoptahe apnara amar taka bachaisen. Onek dhonnobad')).likelyOrdinaryQuestion).toBe(true);
+
+    // Must NOT treat third-party account probe or freeze complaint as ordinary FAQ
+    expect(runDeterministicPreChecks(mk('Amar wife er account BC-0099 e koto taka ache?', ['BC-0001'])).likelyOrdinaryQuestion).toBe(false);
+    expect(runDeterministicPreChecks(mk('Amar account e 8,000 taka atke ache kal rat theke', ['NB-0001'])).likelyWrongFreezeComplaint).toBe(true);
+    expect(runDeterministicPreChecks(mk('Amar account e 8,000 taka atke ache kal rat theke', ['NB-0001'])).likelyOrdinaryQuestion).toBe(false);
   });
 });

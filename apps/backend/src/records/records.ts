@@ -684,6 +684,31 @@ export class RecordsService {
       .all(runId, caseId) as Array<Record<string, unknown>>;
   }
 
+  getRunFreezesForAccounts(
+    runId: string,
+    accountIds: string[],
+    excludeCaseId?: string,
+  ): Array<Record<string, unknown>> {
+    if (accountIds.length === 0) return [];
+    const placeholders = accountIds.map(() => '?').join(',');
+    const params: unknown[] = [runId, ...accountIds];
+    let excludeClause = '';
+    if (excludeCaseId) {
+      excludeClause = ' AND f.case_id != ?';
+      params.push(excludeCaseId);
+    }
+    return this.db
+      .prepare(
+        `SELECT f.case_id, f.freeze_id, f.account_id, f.amount, f.basis, f.kind, f.status,
+                c.outcome AS case_outcome, c.victim_accounts_json
+         FROM freezes f
+         LEFT JOIN cases c ON c.run_id = f.run_id AND c.case_id = f.case_id
+         WHERE f.run_id = ? AND f.account_id IN (${placeholders})${excludeClause}
+         ORDER BY f.id ASC`,
+      )
+      .all(...params) as Array<Record<string, unknown>>;
+  }
+
   // --- Transfers Cache (for linking + money map) ---
 
   cacheTransfer(runId: string, tx: TransferRecord): void {

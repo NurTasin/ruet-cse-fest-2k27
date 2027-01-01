@@ -33,7 +33,7 @@ export const AGENT_TOOLS: ToolDefinition[] = [
       description: 'Instantly look up one account (FULL view if bank is connected, LIMITED otherwise). Counts as an account-check evidence item.',
       parameters: {
         type: 'object',
-        properties: { account_id: { type: 'string', description: 'Account ID like BC-1029, NB-1864, DW-0090' } },
+        properties: { account_id: { type: 'string', description: 'Account ID like BC-0001, NB-0001, DW-0001' } },
         required: ['account_id'],
       },
     },
@@ -259,6 +259,7 @@ export async function executeAgentTool(
           requirements: r.requirements,
           evidenceRequired: r.evidenceRequired,
           channel: r.channel ?? null,
+          ...(r.channelNote ? { channelNote: r.channelNote } : {}),
         }));
         records.addCaseStep({
           runId,

@@ -21,13 +21,8 @@ async function main() {
     host: app.config.host,
   });
 
-  const primarySummary = app.config.llmApiKey ? app.config.llmModel : 'disabled';
-  const fallbackSummary =
-    app.config.llmFallbackApiKey || app.config.llmFallbackModel
-      ? app.config.llmFallbackModel || app.config.llmModel
-      : 'none';
   console.log(
-    `Golden Hour backend listening on http://${app.config.host}:${app.config.port} (CITY_URL=${app.config.cityUrl}, LLM=${primarySummary}, FALLBACK=${fallbackSummary})`,
+    `Golden Hour backend listening on http://${app.config.host}:${app.config.port} (CITY_URL=${app.config.cityUrl})`,
   );
 
   const shutdown = async (signal: string) => {
