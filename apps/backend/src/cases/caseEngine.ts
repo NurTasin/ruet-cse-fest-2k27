@@ -375,11 +375,48 @@ export class CaseEngine {
     }
 
     if (actionType === 'REQUEST_FREEZE' || actionType === 'CONFIRM_FREEZE' || actionType === 'RELEASE_FREEZE') {
-      const acct = String(payload.account_id ?? '');
-      const bank = acct ? inferBankFromAccount(acct) : 'UNKNOWN';
+      let acct = String(payload.account_id ?? '');
+      let bank = acct ? inferBankFromAccount(acct) : 'UNKNOWN';
+      let amount = Number(payload.amount ?? 0);
+      let basis: string | null = payload.basis ? String(payload.basis) : null;
+      let evidence: string[] = Array.isArray(payload.evidence) ? payload.evidence.map(String) : [];
+      let kind: string | null = result.kind
+        ? String(result.kind)
+        : actionType === 'CONFIRM_FREEZE'
+          ? 'PERMANENT'
+          : null;
 
       if (result.status === 'ACCEPTED' && result.freeze_id) {
         const freezeId = String(result.freeze_id);
+        const existingLocal = records
+          .getCaseFreezes(event.run_id, caseId)
+          .find((f) => String(f.freeze_id ?? '') === freezeId);
+
+        // RELEASE_FREEZE / CONFIRM_FREEZE payloads omit account_id & amount; fetch real freeze metadata if missing locally
+        if (!existingLocal && !acct) {
+          try {
+            const remoteFreeze = await this.deps.cityClient.getFreeze(event.run_id, freezeId);
+            if (remoteFreeze.account_id) {
+              acct = remoteFreeze.account_id;
+              bank = remoteFreeze.bank ?? inferBankFromAccount(acct);
+            }
+            if (Number.isFinite(remoteFreeze.amount)) amount = Number(remoteFreeze.amount);
+            if (!basis && remoteFreeze.basis) basis = remoteFreeze.basis;
+            if (evidence.length === 0 && Array.isArray(remoteFreeze.evidence)) {
+              evidence = remoteFreeze.evidence.map(String);
+            }
+            if (!kind && remoteFreeze.kind) kind = String(remoteFreeze.kind);
+          } catch {
+            // Non-fatal: still record status transition below
+          }
+        } else if (existingLocal) {
+          if (!acct && existingLocal.account_id) acct = String(existingLocal.account_id);
+          if (bank === 'UNKNOWN' && existingLocal.bank) bank = String(existingLocal.bank);
+          if (amount <= 0 && existingLocal.amount) amount = Number(existingLocal.amount);
+          if (!basis && existingLocal.basis) basis = String(existingLocal.basis);
+          if (!kind && existingLocal.kind) kind = String(existingLocal.kind);
+        }
+
         const newStatus = actionType === 'RELEASE_FREEZE' ? 'RELEASED' : 'ACTIVE';
         records.upsertFreeze({
           runId: event.run_id,
@@ -387,10 +424,10 @@ export class CaseEngine {
           freezeId,
           bank,
           accountId: acct || freezeId,
-          amount: Number(payload.amount ?? 0),
-          basis: payload.basis ? String(payload.basis) : null,
-          evidence: Array.isArray(payload.evidence) ? payload.evidence.map(String) : [],
-          kind: result.kind ? String(result.kind) : actionType === 'CONFIRM_FREEZE' ? 'PERMANENT' : null,
+          amount,
+          basis,
+          evidence,
+          kind,
           status: newStatus,
           renewed: Boolean(result.renewed),
         });

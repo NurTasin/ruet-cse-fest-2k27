@@ -17,7 +17,12 @@ type DocStatusFilter = 'ALL' | 'ACTIVE' | 'SUPERSEDED' | 'WITHDRAWN' | 'PDF';
 export function DocumentsView({ documents, runFilter }: Props) {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<DocStatusFilter>('ALL');
+  const [topicFilter, setTopicFilter] = useState('ALL');
+  const [issuerFilter, setIssuerFilter] = useState('ALL');
   const [selectedId, setSelectedId] = useState<string | null>(documents[0]?.doc_id ?? null);
+
+  const topics = [...new Set(documents.map((d) => d.topic).filter((t): t is string => Boolean(t)))].sort();
+  const issuers = [...new Set(documents.map((d) => d.issuer).filter(Boolean))].sort();
 
   const q = search.trim().toLowerCase();
   const filtered = documents.filter((d) => {
@@ -25,11 +30,14 @@ export function DocumentsView({ documents, runFilter }: Props) {
     if (filter === 'SUPERSEDED' && !d.superseded) return false;
     if (filter === 'WITHDRAWN' && !d.withdrawn_at) return false;
     if (filter === 'PDF' && d.format.toUpperCase() !== 'PDF') return false;
+    if (topicFilter !== 'ALL' && (d.topic ?? 'GENERAL') !== topicFilter) return false;
+    if (issuerFilter !== 'ALL' && d.issuer !== issuerFilter) return false;
     if (!q) return true;
-    return [d.doc_id, d.title, d.topic ?? '', d.issuer].some((v) =>
+    return [d.doc_id, d.title, d.topic ?? '', d.issuer, d.body_text ?? ''].some((v) =>
       v.toLowerCase().includes(q),
     );
   });
+  const hasFilters = filter !== 'ALL' || topicFilter !== 'ALL' || issuerFilter !== 'ALL' || search.trim().length > 0;
 
   const activeDoc = filtered.find((d) => d.doc_id === selectedId) ?? filtered[0] ?? null;
 
@@ -67,6 +75,45 @@ export function DocumentsView({ documents, runFilter }: Props) {
               {key}
             </button>
           ))}
+        </div>
+
+        <div className="mb-3 flex flex-wrap gap-1.5">
+          <select
+            value={topicFilter}
+            onChange={(e) => setTopicFilter(e.target.value)}
+            aria-label="Filter documents by topic"
+            className="rounded-full border border-slate-200 bg-[#F8F9FB] px-2.5 py-1 text-[11px] font-semibold text-slate-800 focus:outline-none"
+          >
+            <option value="ALL">All topics</option>
+            {topics.map((t) => (
+              <option key={t} value={t}>{t.replace(/_/g, ' ')}</option>
+            ))}
+          </select>
+          <select
+            value={issuerFilter}
+            onChange={(e) => setIssuerFilter(e.target.value)}
+            aria-label="Filter documents by issuer"
+            className="rounded-full border border-slate-200 bg-[#F8F9FB] px-2.5 py-1 text-[11px] font-semibold text-slate-800 focus:outline-none"
+          >
+            <option value="ALL">All issuers</option>
+            {issuers.map((iss) => (
+              <option key={iss} value={iss}>{iss}</option>
+            ))}
+          </select>
+          {hasFilters && (
+            <button
+              type="button"
+              onClick={() => {
+                setFilter('ALL');
+                setTopicFilter('ALL');
+                setIssuerFilter('ALL');
+                setSearch('');
+              }}
+              className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[10px] font-semibold text-orange-800 hover:bg-orange-100"
+            >
+              <AppIcon name="close" className="h-3 w-3" /> Clear
+            </button>
+          )}
         </div>
 
         {runFilter && (

@@ -64,6 +64,7 @@ export function CaseDetail({
   const [phaseFilter, setPhaseFilter] = useState<'ALL' | StepPhase>('ALL');
   const [stepQuery, setStepQuery] = useState('');
   const [onlyUnsureSteps, setOnlyUnsureSteps] = useState(false);
+  const [onlyErrorSteps, setOnlyErrorSteps] = useState(false);
   const [selectedRef, setSelectedRef] = useState<string | null>(null);
   const [openDocId, setOpenDocId] = useState<string | null>(null);
   const [highlightedEv, setHighlightedEv] = useState<string | null>(null);
@@ -85,6 +86,13 @@ export function CaseDetail({
   const filteredSteps = detail.steps.filter((s) => {
     if (phaseFilter !== 'ALL' && classifyStepPhase(s.kind) !== phaseFilter) return false;
     if (onlyUnsureSteps && !s.uncertainty) return false;
+    if (
+      onlyErrorSteps &&
+      !['TOOL_ERROR', 'LLM_ERROR', 'ERROR_TIMEOUT', 'FREEZE_LAPSED'].includes(s.kind.toUpperCase()) &&
+      !['ERROR', 'REJECTED', 'BANK_TIMEOUT', 'LAPSED'].includes((s.result ?? '').toUpperCase())
+    ) {
+      return false;
+    }
     if (selectedRef) {
       const hay = `${s.reasoning ?? ''} ${s.evidence_ids.join(' ')} ${s.tool ?? ''}`;
       if (!hay.includes(selectedRef)) return false;
@@ -267,6 +275,30 @@ export function CaseDetail({
                   />
                   Unsure
                 </label>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={onlyErrorSteps}
+                    onChange={(e) => setOnlyErrorSteps(e.target.checked)}
+                    className="h-3 w-3 accent-orange-600"
+                  />
+                  Errors
+                </label>
+                {(phaseFilter !== 'ALL' || onlyUnsureSteps || onlyErrorSteps || stepQuery.trim().length > 0 || selectedRef) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPhaseFilter('ALL');
+                      setOnlyUnsureSteps(false);
+                      setOnlyErrorSteps(false);
+                      setStepQuery('');
+                      setSelectedRef(null);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[11px] font-semibold text-orange-800 hover:bg-orange-100"
+                  >
+                    <AppIcon name="close" className="h-3 w-3" /> Clear
+                  </button>
+                )}
               </div>
             </div>
 

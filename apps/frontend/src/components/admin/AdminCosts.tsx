@@ -16,25 +16,47 @@ type SortKey = 'COST' | 'TIME' | 'CASE';
 
 export function AdminCosts({ costs }: Props) {
   const [sortBy, setSortBy] = useState<SortKey>('COST');
+  const [search, setSearch] = useState('');
+  const [bankFilter, setBankFilter] = useState('ALL');
+  const [outcomeFilter, setOutcomeFilter] = useState('ALL');
 
   const avg = costs.case_count > 0 ? costs.total_llm_cost / costs.case_count : 0;
   const maxCase = costs.cases.reduce((m, c) => Math.max(m, c.llm_cost), 0);
 
   const bankTotals = new Map<string, number>();
   for (const c of costs.cases) {
-    const share = c.banks.length > 0 ? c.llm_cost / c.banks.length : c.llm_cost;
-    for (const b of c.banks) {
+    const realBanks = c.banks.filter((b) => b !== 'CASH');
+    const share = realBanks.length > 0 ? c.llm_cost / realBanks.length : c.llm_cost;
+    for (const b of realBanks) {
       bankTotals.set(b, (bankTotals.get(b) ?? 0) + share);
     }
   }
   const bankEntries = [...bankTotals.entries()].sort((a, b) => b[1] - a[1]);
   const totalDenom = Math.max(costs.total_llm_cost, 0.000001);
 
-  const sorted = [...costs.cases].sort((a, b) => {
-    if (sortBy === 'COST') return b.llm_cost - a.llm_cost;
-    if (sortBy === 'CASE') return `${a.run_id}/${a.case_id}`.localeCompare(`${b.run_id}/${b.case_id}`);
-    return (b.opened_at ?? '').localeCompare(a.opened_at ?? '');
-  });
+  const q = search.trim().toLowerCase();
+  const sorted = [...costs.cases]
+    .filter((c) => {
+      if (bankFilter !== 'ALL' && !c.banks.includes(bankFilter)) return false;
+      if (outcomeFilter !== 'ALL') {
+        if (
+          c.status.toUpperCase() !== outcomeFilter &&
+          (c.outcome ?? '').toUpperCase() !== outcomeFilter
+        ) {
+          return false;
+        }
+      }
+      if (!q) return true;
+      return `${c.run_id}/${c.case_id} ${c.banks.join(' ')} ${c.status} ${c.outcome ?? ''}`
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => {
+      if (sortBy === 'COST') return b.llm_cost - a.llm_cost;
+      if (sortBy === 'CASE') return `${a.run_id}/${a.case_id}`.localeCompare(`${b.run_id}/${b.case_id}`);
+      return (b.opened_at ?? '').localeCompare(a.opened_at ?? '');
+    });
+  const hasFilters = bankFilter !== 'ALL' || outcomeFilter !== 'ALL' || search.trim().length > 0;
 
   return (
     <div className="space-y-5">
@@ -87,9 +109,59 @@ export function AdminCosts({ costs }: Props) {
       <section className="bento-card p-6">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-[16px] font-semibold tracking-[-0.015em] text-slate-950">
-            Per-Case Cost
+            Per-Case Cost ({sorted.length}/{costs.cases.length})
           </h3>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <AppIcon
+                name="search"
+                className="pointer-events-none absolute left-3 top-2 h-3.5 w-3.5 text-slate-500"
+              />
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search case, bank..."
+                spellCheck={false}
+                aria-label="Search cost rows"
+                className="w-44 rounded-full border border-slate-200 bg-slate-50 py-1 pl-8 pr-3 text-[12px] text-slate-900 placeholder:text-slate-500 focus:border-slate-900 focus:bg-white focus:outline-none"
+              />
+            </div>
+            <select
+              value={bankFilter}
+              onChange={(e) => setBankFilter(e.target.value)}
+              aria-label="Filter costs by bank"
+              className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[12px] font-semibold text-slate-950 focus:outline-none"
+            >
+              <option value="ALL">All banks</option>
+              {['BCB', 'DOEL', 'NEON', 'OHB', 'SKY'].map((b) => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+            <select
+              value={outcomeFilter}
+              onChange={(e) => setOutcomeFilter(e.target.value)}
+              aria-label="Filter costs by status or outcome"
+              className="rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-[12px] font-semibold text-slate-950 focus:outline-none"
+            >
+              <option value="ALL">All outcomes</option>
+              {['OPEN', 'CLOSED', 'RECOVERED', 'PARTIAL', 'LOST', 'REJECTED', 'RELEASED', 'RELEASE_REFUSED', 'DUPLICATE'].map((o) => (
+                <option key={o} value={o}>{o}</option>
+              ))}
+            </select>
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearch('');
+                  setBankFilter('ALL');
+                  setOutcomeFilter('ALL');
+                }}
+                className="inline-flex items-center gap-1 rounded-full border border-orange-200 bg-orange-50 px-2.5 py-1 text-[11px] font-semibold text-orange-800 hover:bg-orange-100"
+              >
+                <AppIcon name="close" className="h-3 w-3" /> Clear
+              </button>
+            )}
             <div className="inline-flex rounded-full bg-slate-100 p-0.5 text-[11px] font-semibold">
               {(['COST', 'TIME', 'CASE'] as const).map((k) => (
                 <button

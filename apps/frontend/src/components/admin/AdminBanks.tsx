@@ -14,14 +14,49 @@ interface Props {
   onAction: (bankId: string, action: 'approve' | 'suspend') => Promise<void>;
 }
 
+type BankFilter = 'ALL' | 'APPROVED' | 'PENDING' | 'SUSPENDED' | 'CONNECTED' | 'PENDING_USERS';
+
 export function AdminBanks({ banks, busyBankId, onAction }: Props) {
   const [selectedId, setSelectedId] = useState<string>(banks[0]?.bank_id ?? 'BCB');
-  const selected = banks.find((b) => b.bank_id === selectedId) ?? banks[0] ?? null;
+  const [filter, setFilter] = useState<BankFilter>('ALL');
+  const filteredBanks = banks.filter((b) => {
+    const pendingUsers = b.users.filter((u) => !u.approved_at && !u.suspended).length;
+    if (filter === 'APPROVED') return b.approved && !b.suspended;
+    if (filter === 'PENDING') return !b.approved && !b.suspended;
+    if (filter === 'SUSPENDED') return b.suspended;
+    if (filter === 'CONNECTED') return b.connected;
+    if (filter === 'PENDING_USERS') return pendingUsers > 0;
+    return true;
+  });
+  const selected = banks.find((b) => b.bank_id === selectedId) ?? filteredBanks[0] ?? banks[0] ?? null;
 
   return (
-    <div className="grid gap-5 lg:grid-cols-12">
+    <div className="space-y-4">
+      <div className="flex w-fit flex-wrap items-center gap-1 rounded-full border border-slate-200/80 bg-white p-1 shadow-xs">
+        {([
+          ['ALL', `All (${banks.length})`],
+          ['APPROVED', 'Approved'],
+          ['PENDING', 'Pending'],
+          ['SUSPENDED', 'Suspended'],
+          ['CONNECTED', 'Connected'],
+          ['PENDING_USERS', 'Pending Users'],
+        ] as const).map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            onClick={() => setFilter(key)}
+            className={`rounded-full px-3.5 py-1.5 text-[12px] font-medium transition-colors ${
+              filter === key ? 'bg-[#0F172A] text-white' : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="grid gap-5 lg:grid-cols-12">
       <div className="grid gap-4 sm:grid-cols-2 lg:col-span-8">
-        {banks.map((b) => {
+        {filteredBanks.map((b) => {
           const isSelected = selected?.bank_id === b.bank_id;
           const status = b.suspended ? 'SUSPENDED' : b.approved ? 'APPROVED' : 'PENDING';
           const pendingUsers = b.users.filter((u) => !u.approved_at && !u.suspended).length;
@@ -192,6 +227,7 @@ export function AdminBanks({ banks, busyBankId, onAction }: Props) {
           )}
         </div>
       </aside>
+      </div>
     </div>
   );
 }
