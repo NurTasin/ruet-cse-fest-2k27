@@ -12,7 +12,11 @@ export interface AppConfig {
   llmApiKey: string;
   llmBaseUrl: string;
   llmModel: string;
+  llmFallbackApiKey: string;
+  llmFallbackBaseUrl: string;
   llmFallbackModel: string;
+  llmFallbackInputCostPerM: number;
+  llmFallbackOutputCostPerM: number;
   llmMaxConcurrency: number;
   llmInputCostPerM: number;
   llmOutputCostPerM: number;
@@ -29,6 +33,12 @@ export interface AppConfig {
   corsOrigin: string;
 }
 
+function parseNumberEnv(raw: string | undefined, defaultValue: number): number {
+  if (raw === undefined || raw.trim() === '') return defaultValue;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? parsed : defaultValue;
+}
+
 export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
   const llmApiKey = process.env.LLM_API_KEY || process.env.DEEPSEEK_API_KEY || '';
   const llmBaseUrl = (
@@ -37,6 +47,27 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     'https://api.deepseek.com'
   ).replace(/\/+$/, '');
   const llmModel = process.env.LLM_MODEL || process.env.DEEPSEEK_MODEL || 'deepseek-chat';
+  const llmInputCostPerM = parseNumberEnv(process.env.LLM_INPUT_COST_PER_M, 0.14);
+  const llmOutputCostPerM = parseNumberEnv(process.env.LLM_OUTPUT_COST_PER_M, 0.28);
+
+  const disableEnvFallback =
+    overrides.llmApiKey === '' &&
+    overrides.llmFallbackApiKey === undefined &&
+    overrides.llmFallbackModel === undefined;
+
+  const llmFallbackApiKey = disableEnvFallback ? '' : process.env.LLM_FALLBACK_API_KEY || '';
+  const llmFallbackBaseUrl = disableEnvFallback
+    ? ''
+    : (process.env.LLM_FALLBACK_BASE_URL || '').replace(/\/+$/, '');
+  const llmFallbackModel = disableEnvFallback ? '' : process.env.LLM_FALLBACK_MODEL || '';
+  const llmFallbackInputCostPerM = parseNumberEnv(
+    process.env.LLM_FALLBACK_INPUT_COST_PER_M,
+    llmInputCostPerM,
+  );
+  const llmFallbackOutputCostPerM = parseNumberEnv(
+    process.env.LLM_FALLBACK_OUTPUT_COST_PER_M,
+    llmOutputCostPerM,
+  );
 
   return {
     port: Number(process.env.PORT || 3000),
@@ -47,11 +78,15 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     llmApiKey,
     llmBaseUrl,
     llmModel,
-    llmFallbackModel: process.env.LLM_FALLBACK_MODEL || '',
+    llmFallbackApiKey,
+    llmFallbackBaseUrl,
+    llmFallbackModel,
+    llmFallbackInputCostPerM,
+    llmFallbackOutputCostPerM,
     llmMaxConcurrency: Math.max(1, Number(process.env.LLM_MAX_CONCURRENCY || 6)),
-    llmInputCostPerM: Number(process.env.LLM_INPUT_COST_PER_M || 0.14),
-    llmOutputCostPerM: Number(process.env.LLM_OUTPUT_COST_PER_M || 0.28),
-    visionApiKey: process.env.VISION_API_KEY || llmApiKey,
+    llmInputCostPerM,
+    llmOutputCostPerM,
+    visionApiKey: process.env.VISION_API_KEY || llmApiKey || llmFallbackApiKey,
     visionBaseUrl: (process.env.VISION_BASE_URL || '').replace(/\/+$/, ''),
     visionModel: process.env.VISION_MODEL || '',
     workerConcurrency: Math.max(1, Number(process.env.WORKER_CONCURRENCY || 8)),
