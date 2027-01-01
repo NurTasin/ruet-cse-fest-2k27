@@ -21,6 +21,8 @@ export interface AppConfig {
   visionModel: string;
   workerConcurrency: number;
   sessionSecret: string;
+  cookieSameSite: 'lax' | 'none' | 'strict';
+  cookieSecure: boolean;
   adminEmail: string;
   adminPassword: string;
   seedDemoBanks: boolean;
@@ -54,6 +56,11 @@ export function loadConfig(overrides: Partial<AppConfig> = {}): AppConfig {
     visionModel: process.env.VISION_MODEL || '',
     workerConcurrency: Math.max(1, Number(process.env.WORKER_CONCURRENCY || 8)),
     sessionSecret: process.env.SESSION_SECRET || 'golden-hour-dev-secret-change-me',
+    cookieSameSite:
+      process.env.COOKIE_SAMESITE === 'none' || process.env.COOKIE_SAMESITE === 'strict'
+        ? process.env.COOKIE_SAMESITE
+        : 'lax',
+    cookieSecure: (process.env.COOKIE_SECURE ?? 'false').toLowerCase() === 'true',
     adminEmail: process.env.ADMIN_EMAIL || 'admin@goldenhour.local',
     adminPassword: process.env.ADMIN_PASSWORD || 'admin1234',
     seedDemoBanks: (process.env.SEED_DEMO_BANKS ?? 'true').toLowerCase() !== 'false',

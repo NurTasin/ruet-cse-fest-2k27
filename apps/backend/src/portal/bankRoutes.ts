@@ -305,10 +305,11 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
       return reply.code(400).send({ error: 'EMPTY_NOTICE', message: 'Notice text is required' });
     }
     const now = new Date().toISOString();
+    const safeText = maskPhoneNumbers(text);
     const info = db
       .prepare(`INSERT INTO notices (bank, body, updated_at, active) VALUES (?, ?, ?, 1)`)
-      .run(user.bank_id!, maskPhoneNumbers(text), now);
-    return reply.code(201).send({ id: Number(info.lastInsertRowid), bank: user.bank_id, body: text, updated_at: now });
+      .run(user.bank_id!, safeText, now);
+    return reply.code(201).send({ id: Number(info.lastInsertRowid), bank: user.bank_id, body: safeText, updated_at: now });
   });
 
   fastify.put('/api/bank/notices/:id', { preHandler: bankGuard }, async (request, reply) => {
@@ -328,13 +329,14 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
     }
 
     const now = new Date().toISOString();
+    const safeText = maskPhoneNumbers(text);
     db.prepare(`UPDATE notices SET body = ?, updated_at = ? WHERE id = ? AND bank = ?`).run(
-      maskPhoneNumbers(text),
+      safeText,
       now,
       Number(id),
       user.bank_id!,
     );
-    return { id: Number(id), bank: user.bank_id, body: text, updated_at: now };
+    return { id: Number(id), bank: user.bank_id, body: safeText, updated_at: now };
   });
 
   fastify.delete('/api/bank/notices/:id', { preHandler: bankGuard }, async (request, reply) => {
@@ -385,12 +387,13 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
     }
 
     const now = new Date().toISOString();
+    const safeWhy = maskPhoneNumbers(why);
     const info = db
       .prepare(
         `INSERT INTO corrections (run_id, case_id, bank_id, officer, marked_wrong, why, at)
          VALUES (?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(runId, caseId, bankId, user.email, body.marked_wrong === false ? 0 : 1, maskPhoneNumbers(why), now);
+      .run(runId, caseId, bankId, user.email, body.marked_wrong === false ? 0 : 1, safeWhy, now);
 
     return reply.code(201).send({
       id: Number(info.lastInsertRowid),
@@ -399,7 +402,7 @@ export function registerBankRoutes(fastify: FastifyInstance, db: AppDatabase): v
       bank_id: bankId,
       officer: user.email,
       marked_wrong: body.marked_wrong === false ? 0 : 1,
-      why,
+      why: safeWhy,
       at: now,
     });
   });
