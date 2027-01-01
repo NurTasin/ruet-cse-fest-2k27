@@ -201,6 +201,7 @@ export class CaseEngine {
         cityClient,
         records,
         llmClient,
+        docs: this.deps.docs,
         event,
         reason: 'ORDINARY_QUESTION',
       });
@@ -212,6 +213,7 @@ export class CaseEngine {
         cityClient,
         records,
         llmClient,
+        docs: this.deps.docs,
         event,
         reason: 'COMMERCIAL_DISPUTE',
       });
@@ -376,7 +378,42 @@ export class CaseEngine {
 
   private async handleActionResult(event: ActionResultEvent): Promise<void> {
     const { records } = this.deps;
-    const actionRow = records.completeAction(event.run_id, event.action_id, event.result, 'DONE');
+    let actionRow = records.completeAction(event.run_id, event.action_id, event.result, 'DONE');
+
+    // Recover orphaned ACTION_RESULT whose original submission hit 504 BANK_TIMEOUT (no action_id returned at submit time)
+    if (!actionRow) {
+      try {
+        const remote = await this.deps.cityClient.getAction(event.run_id, event.action_id);
+        if (remote?.case_id && remote?.type) {
+          const caseActions = records.getCaseActions(event.run_id, remote.case_id);
+          const timedOutMatch = caseActions.find(
+            (a) =>
+              a.type === remote.type &&
+              Number(a.timed_out) === 1 &&
+              Number(a.reconciled) === 0 &&
+              !a.action_id,
+          );
+          const recoveredPayload = timedOutMatch?.payload_json
+            ? JSON.parse(String(timedOutMatch.payload_json))
+            : {};
+          if (timedOutMatch) {
+            records.markActionReconciled(Number(timedOutMatch.id), 'RECOVERED_BY_ACTION_RESULT');
+          }
+          records.recordAction({
+            runId: event.run_id,
+            caseId: remote.case_id,
+            actionId: event.action_id,
+            type: remote.type,
+            payload: recoveredPayload,
+            readyAt: remote.ready_at ?? event.at,
+            status: 'PENDING',
+          });
+          actionRow = records.completeAction(event.run_id, event.action_id, event.result, 'DONE');
+        }
+      } catch {
+        // Non-fatal; return below if action cannot be resolved
+      }
+    }
     if (!actionRow) return;
 
     const caseId = String(actionRow.case_id);
@@ -435,7 +472,7 @@ export class CaseEngine {
           .getCaseFreezes(event.run_id, caseId)
           .find((f) => String(f.freeze_id ?? '') === freezeId);
 
-        // RELEASE_FREEZE / CONFIRM_FREEZE payloads omit account_id & amount; fetch real freeze metadata if missing locally
+        // Backfill metadata for prior-shift or timeout-recovered freezes lacking account_id in payload
         if (!existingLocal && !acct) {
           try {
             const remoteFreeze = await this.deps.cityClient.getFreeze(event.run_id, freezeId);
@@ -882,7 +919,8 @@ export class CaseEngine {
     const notices = records.getActiveNoticesForBank(bank);
     const caseBanks = [...new Set([...(JSON.parse(caseRow.banks_json || '[]') as string[]), bank])];
     const corrections = records.getCorrectionsForBanks(caseBanks, 10);
-    const activeRules = docs.getActiveFreezeRules(runId, bank).slice(0, 8);
+    const asOfDate = cityTs ? cityTs.slice(0, 10) : undefined;
+    const activeRules = docs.getActiveFreezeRules(runId, bank, asOfDate).slice(0, 8);
 
     // Offline deterministic fallback when LLM_API_KEY is not configured
     if (!llmClient.isConfigured) {
@@ -953,14 +991,47 @@ export class CaseEngine {
       .filter((x): x is string => Boolean(x))
       .join('\n\n');
 
+    // Collect pre-existing freezes returned by lookupAccount steps in this case
+    const preExistingFreezes = new Map<string, Record<string, unknown>>();
+    for (const s of allSteps) {
+      if (s.tool === 'lookupAccount' && s.output_json) {
+        try {
+          const out = JSON.parse(String(s.output_json)) as {
+            account_id?: string;
+            freezes?: Array<Record<string, unknown>>;
+            own_freezes?: Array<Record<string, unknown>>;
+          };
+          const list = [...(out.freezes ?? []), ...(out.own_freezes ?? [])];
+          for (const fz of list) {
+            const fid = String(fz.freeze_id ?? '');
+            if (fid && !preExistingFreezes.has(fid)) {
+              preExistingFreezes.set(fid, { account_id: out.account_id, ...fz });
+            }
+          }
+        } catch {
+          // Ignore malformed output JSON
+        }
+      }
+    }
+
+    const callerAccounts = [...new Set(caseMessages.flatMap((m) => m.customerAccounts))];
+    const relatedOtherCaseFreezes = records.getRunFreezesForAccounts(runId, callerAccounts, caseId);
+
     const systemContent = [
       GOLDEN_HOUR_SYSTEM_PROMPT,
       '',
       `=== CURRENT CASE STATE (${runId} / ${caseId}) ===`,
+      `Current city time: ${cityTs ?? 'unknown'}`,
       `Status: ${caseRow.status}, Banks: ${caseRow.banks_json}, Victim accounts: ${caseRow.victim_accounts_json}, Suspect accounts: ${caseRow.suspect_accounts_json}`,
       `Evidence collected (note source_message_id for ST-/F- caller scoping): ${JSON.stringify(evidence)}`,
       `Freezes recorded: ${JSON.stringify(freezes)}`,
-      `Active freeze rules for ${bank} (always call getActiveRulesForBank(targetBank) for any other bank!): ${JSON.stringify(activeRules.map((r) => ({ doc_id: r.docId, title: r.title, channel: r.channel ?? null, requirements: r.requirements })))}`,
+      preExistingFreezes.size > 0
+        ? `=== PRE-EXISTING FREEZES SEEN ON LOOKED-UP ACCOUNTS ===\n${JSON.stringify([...preExistingFreezes.values()])}`
+        : '',
+      relatedOtherCaseFreezes.length > 0
+        ? `=== RELATED FREEZES FROM OTHER CASES IN THIS RUN ===\n${JSON.stringify(relatedOtherCaseFreezes)}`
+        : '',
+      `Active freeze rules for ${bank} (always call getActiveRulesForBank(targetBank) for any other bank!): ${JSON.stringify(activeRules.map((r) => ({ doc_id: r.docId, title: r.title, channel: r.channel ?? null, ...(r.channelNote ? { channelNote: r.channelNote } : {}), requirements: r.requirements })))}`,
       '',
       `=== ALL CASE CALLERS & MESSAGES (use exact message_id when calling ASK_CALLER) ===`,
       messagesSummary,
@@ -1093,14 +1164,14 @@ export class CaseEngine {
         }
 
         // Guard 2: Block premature closeCase while freeze/escalation/OTP actions are still PENDING
+        // Guard 3: Block closeCase(outcome="RELEASED") unless a RELEASE_FREEZE action was ACCEPTED in this case
         if (tc.function.name === 'closeCase') {
-          const pendingCritical = records
-            .getCaseActions(runId, caseId)
-            .some(
-              (a) =>
-                a.status === 'PENDING' &&
-                ['REQUEST_FREEZE', 'CONFIRM_FREEZE', 'RELEASE_FREEZE', 'ESCALATE', 'SEND_CODE'].includes(String(a.type)),
-            );
+          const allCaseActions = records.getCaseActions(runId, caseId);
+          const pendingCritical = allCaseActions.some(
+            (a) =>
+              a.status === 'PENDING' &&
+              ['REQUEST_FREEZE', 'CONFIRM_FREEZE', 'RELEASE_FREEZE', 'ESCALATE', 'SEND_CODE'].includes(String(a.type)),
+          );
           if (pendingCritical) {
             messages.push({
               role: 'tool',
@@ -1113,6 +1184,30 @@ export class CaseEngine {
               }),
             });
             continue;
+          }
+          if (String(parsedArgs.outcome) === 'RELEASED') {
+            const hasAcceptedRelease = allCaseActions.some((a) => {
+              if (String(a.type) !== 'RELEASE_FREEZE' || String(a.status) !== 'DONE') return false;
+              try {
+                const resJson = JSON.parse(String(a.result_json || '{}')) as { status?: string };
+                return resJson.status === 'ACCEPTED';
+              } catch {
+                return false;
+              }
+            });
+            if (!hasAcceptedRelease) {
+              messages.push({
+                role: 'tool',
+                tool_call_id: tc.id,
+                name: tc.function.name,
+                content: JSON.stringify({
+                  notice: 'CLOSE_BLOCKED_NO_RELEASE_ACTION',
+                  message:
+                    'You cannot close this case as RELEASED without an ACCEPTED RELEASE_FREEZE action. Either submit action({type:"RELEASE_FREEZE", freeze_id, reason, evidence}) first (if verified innocent), or close with outcome="RELEASE_REFUSED" (if the freeze must remain).',
+                }),
+              });
+              continue;
+            }
           }
         }
 
