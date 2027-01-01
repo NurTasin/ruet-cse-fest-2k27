@@ -472,6 +472,32 @@ export class CaseEngine {
 
     // Skip waking the LLM on non-actionable WATCH_ACCOUNT / LIST_REQUESTS results when other actions are still pending
     if (actionType === 'LIST_REQUESTS') {
+      // Reconcile any freezes reported by the City (especially after a 504 BANK_TIMEOUT)
+      const listedRequests = Array.isArray(result.requests)
+        ? (result.requests as Array<Record<string, unknown>>)
+        : [];
+      for (const reqItem of listedRequests) {
+        const reqAcct = typeof reqItem.account_id === 'string' ? reqItem.account_id : '';
+        if (!reqAcct) continue;
+        const reqStatus = String(reqItem.status ?? '').toUpperCase();
+        const reqFreezeId = typeof reqItem.freeze_id === 'string' ? reqItem.freeze_id : null;
+        if (reqFreezeId || reqStatus === 'ACCEPTED' || reqStatus === 'ACTIVE' || reqStatus === 'PENDING') {
+          const normalizedStatus =
+            reqStatus === 'ACCEPTED' ? 'ACTIVE' : reqStatus === 'PENDING' ? 'STARTING' : reqStatus || 'ACTIVE';
+          records.upsertFreeze({
+            runId: event.run_id,
+            caseId,
+            freezeId: reqFreezeId,
+            bank: inferBankFromAccount(reqAcct),
+            accountId: reqAcct,
+            amount: Number(reqItem.amount ?? 0),
+            basis: typeof reqItem.basis === 'string' ? reqItem.basis : null,
+            status: normalizedStatus,
+            rejectReason: typeof reqItem.reason === 'string' ? reqItem.reason : null,
+          });
+        }
+      }
+
       const caseActions = records.getCaseActions(event.run_id, caseId);
       const timedOutRows = caseActions.filter((a) => Number(a.timed_out) === 1 && Number(a.reconciled) === 0);
       for (const row of timedOutRows) {
@@ -672,7 +698,57 @@ export class CaseEngine {
     docs.applyRuleChange(event.run_id, event);
 
     for (const freezeId of event.freezes_under_review ?? []) {
-      const freezeRow = records.updateFreezeStatus(event.run_id, freezeId, 'UNDER_REVIEW');
+      let freezeRow = records.updateFreezeStatus(event.run_id, freezeId, 'UNDER_REVIEW');
+
+      // Fallback: if freeze was created prior to a restart/shift and isn't in SQLite yet, fetch from City API
+      if (!freezeRow) {
+        try {
+          const freezeInfo = await this.deps.cityClient.getFreeze(event.run_id, freezeId);
+          const allCases = records.getAllCasesInRun(event.run_id);
+          const matchedCase =
+            allCases.find((c) => {
+              const suspects = JSON.parse(c.suspect_accounts_json || '[]') as string[];
+              const victims = JSON.parse(c.victim_accounts_json || '[]') as string[];
+              return suspects.includes(freezeInfo.account_id) || victims.includes(freezeInfo.account_id);
+            }) ??
+            allCases.find((c) => {
+              const banks = JSON.parse(c.banks_json || '[]') as string[];
+              return banks.includes(event.bank);
+            });
+
+          if (!matchedCase) {
+            console.warn(
+              maskPhoneNumbers(
+                `[RULE_CHANGE] Freeze ${freezeId} (${freezeInfo.account_id}) under review has no matching local case in ${event.run_id}`,
+              ),
+            );
+            continue;
+          }
+
+          records.upsertFreeze({
+            runId: event.run_id,
+            caseId: matchedCase.case_id,
+            freezeId,
+            bank: freezeInfo.bank ?? inferBankFromAccount(freezeInfo.account_id),
+            accountId: freezeInfo.account_id,
+            amount: freezeInfo.amount,
+            basis: freezeInfo.basis ?? event.withdrawn ?? null,
+            kind: freezeInfo.kind ?? null,
+            status: 'UNDER_REVIEW',
+          });
+          freezeRow = records
+            .getCaseFreezes(event.run_id, matchedCase.case_id)
+            .find((f) => f.freeze_id === freezeId) ?? null;
+        } catch (err) {
+          console.warn(
+            maskPhoneNumbers(
+              `[RULE_CHANGE] Could not backfill freeze ${freezeId}: ${err instanceof Error ? err.message : String(err)}`,
+            ),
+          );
+          continue;
+        }
+      }
+
       if (!freezeRow) continue;
       const caseId = String(freezeRow.case_id);
 
@@ -720,13 +796,28 @@ export class CaseEngine {
     const caseActions = records.getCaseActions(runId, caseId);
     const allSteps = records.getCaseSteps(runId, caseId);
     const notices = records.getActiveNoticesForBank(bank);
-    const corrections = records.getCorrectionsForBank(bank, 5);
+    const caseBanks = [...new Set([...(JSON.parse(caseRow.banks_json || '[]') as string[]), bank])];
+    const corrections = records.getCorrectionsForBanks(caseBanks, 10);
     const activeRules = docs.getActiveFreezeRules(runId, bank).slice(0, 8);
 
     // Offline deterministic fallback when LLM_API_KEY is not configured
     if (!llmClient.isConfigured) {
       await this.runDeterministicFallback(runId, caseId, bank, cityTs, userPrompt);
       return;
+    }
+
+    // Explicitly log applied officer corrections once per case (Optional Task #3 auditability)
+    if (corrections.length > 0 && !allSteps.some((s) => s.kind === 'APPLIED_CORRECTIONS')) {
+      records.addCaseStep({
+        runId,
+        caseId,
+        cityTs,
+        kind: 'APPLIED_CORRECTIONS',
+        result: `${corrections.length} correction(s) applied`,
+        reasoning: `Injected prior officer corrections into agent context: ${corrections
+          .map((c) => `#${c.id} (${c.bank_id}: ${c.why.slice(0, 80)})`)
+          .join('; ')}`,
+      });
     }
 
     const messagesSummary = caseMessages.length > 0
@@ -800,7 +891,7 @@ export class CaseEngine {
       `=== LIVE BANK NOTICES (${bank} — answer-only, NEVER authorize freezes) ===`,
       buildNoticeContext(notices),
       '',
-      `=== PAST OFFICER CORRECTIONS (${bank}) ===`,
+      `=== PAST OFFICER CORRECTIONS (${caseBanks.join(', ')}) ===`,
       buildCorrectionContext(corrections),
     ]
       .filter((line) => line !== undefined)

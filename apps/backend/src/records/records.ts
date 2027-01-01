@@ -729,11 +729,12 @@ export class RecordsService {
     toBank?: string | null;
     body: string;
     result?: string;
+    llmCost?: number;
   }): void {
     this.db
       .prepare(
-        `INSERT INTO replies (run_id, case_id, message_id, to_caller, to_bank, body, sent_at, result)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO replies (run_id, case_id, message_id, to_caller, to_bank, body, sent_at, result, llm_cost)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         params.runId,
@@ -744,6 +745,7 @@ export class RecordsService {
         maskPhoneNumbers(params.body),
         new Date().toISOString(),
         params.result ?? 'SENT',
+        Number(params.llmCost ?? 0),
       );
   }
 
@@ -757,14 +759,22 @@ export class RecordsService {
 
   // --- Officer Corrections (Optional Task #3) ---
 
-  getCorrectionsForBank(bank: string, limit = 10): Array<{ id: number; case_id: string; officer: string; marked_wrong: number; why: string; at: string }> {
+  getCorrectionsForBank(bank: string, limit = 10): Array<{ id: number; bank_id: string; case_id: string; officer: string; marked_wrong: number; why: string; at: string }> {
+    return this.getCorrectionsForBanks([bank], limit);
+  }
+
+  getCorrectionsForBanks(banks: string[], limit = 10): Array<{ id: number; bank_id: string; case_id: string; officer: string; marked_wrong: number; why: string; at: string }> {
+    const clean = filterRealBanks(banks);
+    if (clean.length === 0) return [];
+    const placeholders = clean.map(() => '?').join(',');
     return this.db
       .prepare(
-        `SELECT id, case_id, officer, marked_wrong, why, at
-         FROM corrections WHERE bank_id = ? ORDER BY id DESC LIMIT ?`,
+        `SELECT id, bank_id, case_id, officer, marked_wrong, why, at
+         FROM corrections WHERE bank_id IN (${placeholders}) ORDER BY id DESC LIMIT ?`,
       )
-      .all(bank, limit) as Array<{
+      .all(...clean, limit) as Array<{
       id: number;
+      bank_id: string;
       case_id: string;
       officer: string;
       marked_wrong: number;

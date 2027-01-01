@@ -158,6 +158,11 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
       .prepare(`SELECT COALESCE(SUM(llm_cost), 0) AS total_cost, COUNT(*) AS case_count FROM cases${where}`)
       .get(...params) as { total_cost: number; case_count: number };
 
+    const caselessWhere = runId ? ` WHERE case_id IS NULL AND run_id = ?` : ` WHERE case_id IS NULL`;
+    const caselessRow = db
+      .prepare(`SELECT COALESCE(SUM(llm_cost), 0) AS caseless_cost FROM replies${caselessWhere}`)
+      .get(...params) as { caseless_cost: number };
+
     const perCase = db
       .prepare(
         `SELECT run_id, case_id, status, outcome, banks_json, urgency, llm_cost, opened_at
@@ -166,8 +171,10 @@ export function registerAdminRoutes(fastify: FastifyInstance, db: AppDatabase): 
       )
       .all(...params) as Array<Record<string, unknown>>;
 
+    const caselessCost = Number(caselessRow.caseless_cost || 0);
     return {
-      total_llm_cost: Number(totalRow.total_cost.toFixed(6)),
+      total_llm_cost: Number((totalRow.total_cost + caselessCost).toFixed(6)),
+      caseless_reply_cost: Number(caselessCost.toFixed(6)),
       case_count: totalRow.case_count,
       cases: perCase.map((c) => ({
         ...c,

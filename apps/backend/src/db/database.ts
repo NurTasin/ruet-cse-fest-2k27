@@ -15,5 +15,14 @@ export function openDatabase(dbPath: string): AppDatabase {
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
   db.exec(SCHEMA_SQL);
+  runMigrations(db);
   return db;
+}
+
+function runMigrations(db: AppDatabase): void {
+  // Idempotent migration: add replies.llm_cost for existing SQLite databases
+  const replyCols = db.prepare(`PRAGMA table_info(replies)`).all() as Array<{ name: string }>;
+  if (!replyCols.some((c) => c.name === 'llm_cost')) {
+    db.exec(`ALTER TABLE replies ADD COLUMN llm_cost REAL NOT NULL DEFAULT 0`);
+  }
 }
